@@ -10,6 +10,7 @@ local services to be present.
 - [Deploy VAS step by step — run `./deploy.sh`](Docs/GUIDED_INSTALLATION.md)
 - [Move this same server to the offline intranet](Docs/offline-deployment.md)
 - [Page-by-page documentation](Docs/README.md)
+- [Vehicles / Known Cars: review, camera/readability filters, and confirmed-plate Excel reports](Docs/vehicle-workspace.md)
 - [End-to-end operator demo](Docs/demo.md)
 - [Backup and recovery, including current restore limitations](Docs/backup-and-recovery.md)
 

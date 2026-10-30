@@ -1,5 +1,9 @@
 # Verification record
 
+Historical 7 October test evidence. The vehicle-unavailable finding below was
+superseded by the [vehicle pilot and current workflow](../vehicle-workspace.md);
+it must not be read as a current capability assessment.
+
 Date: 7 October 2026. Application reports VAS 5.0.0. The tutorial reports backend build `817b58e9460749bf53ef3a6fc12e024a6693d231`, development mode. Frontend source came from working tree `52135d8-dirty`.
 
 ## Environment and safety

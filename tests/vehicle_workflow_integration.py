@@ -114,7 +114,34 @@ async def main():
         row=(await check('GET','/sightings/'+row['id'])).json()
         assert row['processing_state']=='done' and row['plate']=='B 123456' and len(row['reference_candidates'])==1,row
         await check('GET','/sightings/'+row['id']+'/image/plate')
+        await check('GET','/export.xlsx?ids='+row['id'],422)  # OCR text alone is not confirmation
         confirmed=(await check('POST','/sightings/'+row['id']+'/review',json={'version':row['version'],'decision':'confirm','plate':'B123456','country':'LB','known_vehicle_id':car['id']})).json()
+        # Confirmed-only reports: named camera, selected columns, crop requirement, timezone.
+        report=await check('GET','/export.xlsx?ids='+row['id'])
+        with ZipFile(BytesIO(report.content)) as z:
+            data=z.read('xl/worksheets/sheet1.xml').decode()
+            assert 'Camera' in data and 'Capture time (UTC)' in data and 'License plate' in data
+            assert 'IT-DIRECT-CAM-1' in data and 'B123456' in data
+            assert row['id'] not in data and 'OCR score' not in data and '<f>' not in data
+        report=await check('GET','/export.xlsx?ids='+row['id']+'&columns=plate&columns=captured_at&report_timezone=Asia%2FBeirut')
+        with ZipFile(BytesIO(report.content)) as z:
+            data=z.read('xl/worksheets/sheet1.xml').decode()
+            assert 'Capture time (Asia/Beirut)' in data and 'Camera' not in data
+        await check('GET','/export.xlsx?columns=internal_secret',422)
+        await check('GET','/export.xlsx?columns=plate&columns=plate',422)
+        await check('GET','/export.xlsx?report_timezone=NotAZone',422)
+        await check('GET','/export.xlsx?pipeline_id=other-test-camera',422)
+        await check('GET','/export.xlsx?readability=unreadable',422)
+        readable=(await check('GET','/sightings?pipeline_id='+PILOT+'&readability=readable')).json()
+        assert any(x['id']==row['id'] for x in readable['items'])
+        assert not (await check('GET','/sightings?pipeline_id=other-test-camera&readability=readable')).json()['items']
+        async with db_manager.get_session() as db:
+            stored=await db.get(VehicleSighting,uuid.UUID(row['id']))
+            saved_crop=stored.plate_path; stored.plate_path=None
+        await check('GET','/export.xlsx?ids='+row['id'],422)
+        await check('GET','/export.xlsx?ids='+row['id']+'&require_plate_crop=false')
+        async with db_manager.get_session() as db:
+            stored=await db.get(VehicleSighting,uuid.UUID(row['id']));stored.plate_path=saved_crop
         await check('POST','/sightings/'+row['id']+'/review',409,json={'version':row['version'],'decision':'unreadable'})
         await check('POST','/sightings/'+row['id']+'/review',json={'version':confirmed['version'],'decision':'reject','known_vehicle_id':car['id']})
         detail=(await check('GET','/sightings/'+row['id'])).json()
@@ -125,14 +152,14 @@ async def main():
             search=(await check('POST','/search/image',files={'photo':('car.png',png(),'image/png')})).json()
             assert search['plate_matches'][0]['id']==row['id'],search
         finally: vehicles.vision_request=original
-        report=await check('GET','/export.xlsx?ids='+row['id'])
-        with ZipFile(BytesIO(report.content)) as z:
-            data=z.read('xl/worksheets/sheet1.xml').decode()
-            assert row['id'] in data and '<f>' not in data
-            assert len(z.namelist())==6
+        await check('GET','/export.xlsx?ids='+row['id'],422)  # rejected is never exported
         # Confirm unknown/no-plate evidence is retained and can be found visually.
         async with db_manager.get_session() as db:
             stored=await db.get(VehicleSighting,uuid.UUID(row['id'])); stored.plate=None; stored.plate_key=None; stored.review_state='unreadable'
+        unreadable=(await check('GET','/sightings?pipeline_id='+PILOT+'&readability=unreadable')).json()
+        assert any(x['id']==row['id'] for x in unreadable['items'])
+        assert not (await check('GET','/sightings?readability=readable')).json()['items']
+        await check('GET','/export.xlsx?ids='+row['id'],422)
         vehicles.vision_request=fake_vision
         try:
             search=(await check('POST','/search/image',files={'photo':('car.png',png(),'image/png')})).json()

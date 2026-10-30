@@ -1,15 +1,120 @@
-# Vehicle investigation pilot
+# Vehicle investigation workspace
+
+Updated **30 October 2026** against the deployed vehicle UI and API.
 
 Open **Management → Vehicles / Known Cars**, or `/admin/vehicles` as an administrator.
 The admin privileges endpoint explicitly includes this Management link; the navbar uses a versioned script and refreshed session menu cache so a page reload picks up menu updates.
 
-## Operator workflow
+## Find sightings
 
-- **Sightings:** filter by plate text, camera, vehicle type, review state, processing state, and a From/To date-time interval. Entered times use the browser's displayed timezone; stored/report timestamps are UTC.
-- **Review:** open a vehicle card. Compare vehicle, plate crop, full scene, and a Known Car reference. Correct the plate and choose **Confirm & next**, **Unreadable & next**, or reject a selected car association. The modal stays open. The filmstrip and arrow keys move within the loaded results. Decisions have an audit trail and reject stale record versions.
-- **Known Cars:** create a reference with plate, country, make, model, color, year, notes, and a photo. References can be archived. Link a known person only with a reviewed relationship and evidence; camera proximity does not automatically establish a driver or owner.
-- **Search by photo:** returns plate-text matches separately from possible visual matches, including sightings with unreadable plates. These are candidates for review. The current visual descriptor is a generic YOLO feature vector, not a validated vehicle re-identification model or an identity probability.
-- **Excel:** exports the filtered sightings, with a criteria sheet, UTC timestamps, review state, and reference specifications. Image-search export includes the returned candidates only. Ordinary exports are capped at 10,000 rows; narrow the interval for larger sets. Photos remain accessible in VAS rather than being embedded in the spreadsheet.
+Open **Sightings**. Select a camera and **Plate readability**, then press **Search**.
+These filters combine; for example, choose IT-DIRECT-CAM-1 and **Unreadable — no plate text**.
+
+| Filter | Meaning |
+| --- | --- |
+| License plate | Full or partial normalized plate text |
+| Camera | Sightings from the selected camera |
+| Readable — plate text available | Non-empty plate text is stored; this can be unconfirmed OCR |
+| Unreadable — no plate text | No non-empty plate text is stored; queued or failed processing can also appear |
+| Review status | Operator review state, independent of whether OCR produced text |
+| Processing | Queued, processing, needs retry, or complete |
+| Vehicle type | Car, truck, bus, or motorcycle |
+| From / To | Inclusive capture-time interval, entered in the browser's local timezone |
+
+Open **Date range & more filters** for the time interval, review status, vehicle type,
+and processing state. Use the last-24-hours, last-7-days, or all-dates shortcuts.
+Applied filters appear as removable chips; **Reset** clears the search.
+To find completed attempts without a reading, combine **Unreadable** with
+**Processing → Complete**. Readability is not an automatic sharpness or correctness rating.
+
+Summary counts reflect the current filters. Switch between grid and list layouts;
+the browser remembers the layout preference. Sightings and their images remain
+available when a plate cannot be read.
+
+## Review sightings
+
+Open a card or select **Review this page** to begin with the first loaded sighting.
+Switch between **Vehicle**, **Plate**, and **Full scene**; Plate is disabled when no
+stored plate crop exists. Image dimensions describe the stored image. Click the
+image to open it separately without closing the review.
+
+Correct the plate text and country, compare any Known Car reference, and select:
+
+- **Confirm plate & next:** save the operator-verified reading and advance.
+- **Plate unreadable & next:** mark unreadable, clear plate text and the Known Car association, and advance.
+- **Not the same car:** reject the selected/current association and advance. This is not a plate confirmation.
+
+Navigation and the confirm/unreadable actions remain visible at the bottom while
+the review body scrolls. The modal stays open after decisions, including at the
+end of the loaded results. **Finish review** closes it. Previous/next controls,
+arrow keys outside input fields, and **Browse sightings in this view** navigate
+within the loaded page or image-search candidates. Decisions are audited; stale
+record versions are rejected. Failed processing exposes a retry action.
+
+## Known Cars and photo search
+
+**Known Cars** stores reference name, plate, country, make, model, color, year,
+notes, and a reference photo. References can be archived. Add person associations
+only with a reviewed relationship and supporting evidence; proximity does not
+automatically establish a driver or owner.
+
+**Search by image** applies the current search filters and returns plate-text
+matches separately from possible visual matches, including unreadable sightings
+when the filters allow them. These are review candidates. The appearance
+descriptor is a generic YOLO feature vector, not a validated vehicle
+re-identification model or a probability of identity.
+
+## Export confirmed plates to Excel
+
+1. Select **Export** to open the report options.
+2. Choose camera, plate text, From/To, and vehicle type. These start from the
+   corresponding browser filters but can be changed independently.
+3. Choose the report timezone: the browser's local timezone or UTC. From/To inputs
+   always use browser-local time; the timezone selector controls exported timestamps.
+4. Keep **Require a stored plate close-up** checked unless a confirmed reading
+   without a separate plate crop is intentionally needed.
+5. Select columns, then **Download Excel**.
+
+The default column order is **Camera → Capture time → License plate**.
+Optional columns are Country, Vehicle type, and Known Car (reference name).
+Camera uses its location name, falling back to its pipeline identifier if unnamed.
+Reports do not include internal sighting IDs, OCR scores, processing fields,
+reference specifications, image URLs, or embedded photos.
+
+The server always requires an **operator-confirmed** sighting with non-empty plate
+text. The close-up requirement is enabled by default and can be disabled in the
+report options; the confirmation requirement cannot. A stored crop is not an
+automatic image-quality guarantee.
+
+Browser readability, review, and processing filters are replaced by this report
+eligibility rule. Ordinary exports cover all matching pages. Image-search exports
+are restricted to the returned candidate IDs and are further narrowed by the
+report filters and confirmed-plate rule.
+
+The **Confirmed plates** sheet contains one row per sighting, ordered by capture
+time, with an Excel filter row and frozen headings. Timestamps include the selected
+timezone's UTC offset. **Report criteria** records effective eligibility, columns,
+timezone, and supplied filters. Values are stored as text, never Excel formulas.
+The filename is `confirmed-vehicle-plates.xlsx`.
+
+No matching eligible rows produces an explanatory message, not an empty download.
+More than 10,000 rows requires narrower filters. The export modal remains open so
+options can be adjusted.
+
+### API reference
+
+- `GET /api/vehicles/sightings` and `POST /api/vehicles/search/image` accept
+  `readability=readable|unreadable` together with `pipeline_id` and existing filters.
+- `GET /api/vehicles/export.xlsx` accepts those query filters and additionally
+  repeated `columns` parameters, `report_timezone` (valid IANA timezone; API default
+  UTC), and `require_plate_crop` (default true).
+- Allowed columns: `camera`, `captured_at`, `plate`, `country`, `vehicle_type`,
+  `known_car`. Omission selects the default three columns; unknown or duplicate
+  columns are rejected.
+- API callers' filters intersect with mandatory confirmed/non-empty-plate
+  eligibility. For example, requesting `readability=unreadable` produces no
+  eligible report rows. The UI deliberately omits conflicting browser filters.
+- From/To API timestamps must include a timezone. Admin authorization is required.
 
 ## Pilot pipeline
 
@@ -23,7 +128,7 @@ IT-DIRECT-CAM-1 → existing VMS YOLOv8n / tracked event publisher
        → stored plate crops + raw text / scores → operator review
 ```
 
-Only pipeline `4c79dc55-8ef0-4cbe-bbd6-dcd01d4d755b` is permitted to enable vehicle processing. Other cameras remain disabled. The pilot starts with English OCR and country `LB`; select Arabic or Latin in **Pipeline flow** when appropriate. Profiles are explicit, not automatic language detection. Multiline/mixed-script plate interpretation requires operator review.
+Only pipeline `4c79dc55-8ef0-4cbe-bbd6-dcd01d4d755b` is permitted to enable vehicle processing. Other cameras remain disabled. The pilot starts with English OCR and country `LB`; select Arabic or Latin in **Camera & processing** when appropriate. Profiles are explicit, not automatic language detection. Multiline/mixed-script plate interpretation requires operator review.
 
 VMS keeps its existing multiclass camera model and webhook, including original frame imagery. Its uploaded LPR artifact is copied into the private vehicle worker, with its hash recorded in `docker/vehicle-vision/models-manifest.json`. This permits face and vehicle processing from the same camera without replacing its face/person pipeline. No VMS camera configuration change is required.
 
@@ -39,9 +144,18 @@ Worker services are in `docker/docker-compose.plate-ocr.yml`, project `vas_plate
 
 Production uses the existing production/GPU/allocation files plus `docker/docker-compose.vehicles.yml`. `VEHICLE_PILOT_ENABLED=1` in the protected production environment tells `deploy.sh` to retain this overlay during later deployments. `MIGRATIONS_EXPECTED_HEAD` must match the deployed migration head. Worker deployment remains a separate Compose project and must be started first.
 
-The current incremental release is `vas-vehicles:20261027`; a fresh build uses the ordinary GPU Dockerfile with the new sources. The pre-change API image is tagged `face_detector_prod-face_recognition:before-vehicles-20261027`. A database dump and original production environment were saved privately in `backups/vehicles-20261027/` before migration. Do not downgrade/drop the new tables to disable the feature: that would remove retained vehicle evidence. Disable the pilot in the dashboard instead. Existing queued jobs may finish; the face workflow remains active.
+The incremental image tag is `vas-vehicles:20261027` and was rebuilt for the 30 October UI/export changes; the tag date alone does not identify its contents. Record the image digest when deploying. A fresh build uses the ordinary GPU Dockerfile with the current sources. The pre-change API image is tagged `face_detector_prod-face_recognition:before-vehicles-20261027`. A database dump and original production environment were saved privately in `backups/vehicles-20261027/` before migration. Do not downgrade/drop the new tables to disable the feature: that would remove retained vehicle evidence. Disable the pilot in the dashboard instead. Existing queued jobs may finish; the face workflow remains active.
 
-## Validation on 2026-10-27
+## Validation — 30 October 2026
+
+- Disposable PostgreSQL/pgvector integration tests passed for confirmed-only exports, default/selected columns, camera names, crop requirements, invalid column/timezone rejection, and combined camera/readability filters. OCR text alone, rejected associations, and unreadable sightings were excluded from reports. Existing vehicle workflow tests also passed.
+- Browser checks passed for export defaults, column validation, camera selection, grid/list layouts, date shortcuts, filter removal, persistent review actions, and consecutive decisions without closing the modal. No JavaScript errors or horizontal overflow were observed in the tested desktop/narrow layouts.
+- Live authenticated checks verified the page, vehicle endpoints, camera/readability filtering, and the no-eligible-rows export response. At verification there were no eligible confirmed plates; this is a dated observation, not a permanent system state.
+- Readiness reported 34 background services with none degraded or stale. Only the VAS web/API container was restarted for these updates; no schema migration or OCR/camera setting change was required.
+
+## Initial rollout record — 27 October 2026
+
+The following measurements describe the initial rollout, not current workload or health.
 
 - Actual migration and API integration tests passed against a disposable PostgreSQL/pgvector database: authorization, CSRF, normalized duplicate plates, photo upload, reviewed person links, edit conflicts, concurrent webhook deduplication, image retrieval, time filters, search including unreadable plates, review/rejection, XLSX, worker retry and expired leases.
 - Five OCR control/authentication tests passed. Nine authenticated synthetic GPU requests read English, Arabic, and Latin examples exactly. Earlier burst tests verified queue rejection and recovery.
@@ -51,6 +165,11 @@ The current incremental release is `vas-vehicles:20261027`; a fresh build uses t
 - Observed final GPU usage was 5,388 MiB of 32,607 MiB across the host. Each new worker used about 1.4 GiB host RAM. This idle/light-test snapshot is not a sustained traffic benchmark.
 - The VAS API and ML worker were restarted for the release. VMS, PostgreSQL, and Redis were not stopped or disabled. Temporary model-inspection dependency changes inside VMS were removed.
 
-**Field limitation:** a separate direct read from IT-DIRECT-CAM-1 timed out, and its saved VMS preview was last updated at 06:55 UTC during the 12:20 UTC check. No fresh live vehicle event was available for camera accuracy validation. Synthetic success does not establish day/night accuracy, plate readability, or sustained performance alongside active face traffic. The pilot is ready to receive fresh events when the camera feed recovers; review actual labeled day/night plate examples before relying on OCR operationally.
+**Field accuracy:** initial rollout tests were synthetic. Later inspection of retained
+camera crops found small or blurred plates; replacing the OCR version does not
+establish that missing capture detail can be recovered. Labeled day/night camera
+evaluation and sustained face/vehicle load testing remain necessary to measure
+operational accuracy and capacity. The initial rollout's stale-preview warning
+is no longer a statement of current camera status.
 
 Test entry points: `tests/vehicle_workflow_integration.py` (disposable `vehicle_tests` only), `tests/vehicle_gpu_smoke.py` (opt-in real private GPU workers, disposable DB and DejaVu font), and `docker/plate-ocr/test_worker.py` / `smoke_test.py`. Never point the test database setup at production.

@@ -3,6 +3,7 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -227,6 +228,7 @@ def query_filters(start: datetime | None = None, end: datetime | None = None,
                   known_vehicle_id: UUID | None = None,
                   review: Literal['pending','confirmed','rejected','unreadable'] | None = None,
                   processing: Literal['pending','processing','done','failed'] | None = None,
+                  readability: Literal['readable','unreadable'] | None = None,
                   vehicle_type: Literal['car','truck','bus','motorcycle'] | None = None,
                   ids: list[UUID] | None = Query(None, max_length=200)):
     filters = []
@@ -246,6 +248,10 @@ def query_filters(start: datetime | None = None, end: datetime | None = None,
                          (VehicleSighting.vehicle_type,vehicle_type)):
         if value is not None:
             filters.append(field == value)
+    if readability == 'readable':
+        filters += [VehicleSighting.plate.is_not(None), func.trim(VehicleSighting.plate) != '']
+    elif readability == 'unreadable':
+        filters.append(or_(VehicleSighting.plate.is_(None), func.trim(VehicleSighting.plate) == ''))
     if plate_key(plate):
         filters.append(VehicleSighting.plate_key.contains(plate_key(plate), autoescape=True))
     return filters
@@ -387,23 +393,62 @@ async def search_image(photo: UploadFile = File(...), profile: Literal['ar','en'
             'query_plate_texts': sorted(keys), 'note': 'Visual similarity is a retrieval score, not proof of vehicle identity. OCR plate matches also require review.'}
 
 
+EXPORT_COLUMNS = {
+    'camera': 'Camera', 'captured_at': 'Capture time', 'plate': 'License plate',
+    'country': 'Country', 'vehicle_type': 'Vehicle type', 'known_car': 'Known Car',
+}
+
+
 @router.get('/export.xlsx')
-async def export_report(request: Request, filters=Depends(query_filters), db: AsyncSession = Depends(get_db), user=Depends(admin)):
-    rows = (await db.execute(select(VehicleSighting, KnownVehicle.name).outerjoin(KnownVehicle).where(*filters)
-                            .order_by(VehicleSighting.captured_at,VehicleSighting.id).limit(10001))).all()
+async def export_report(request: Request, filters=Depends(query_filters),
+                        columns: list[str] | None = Query(None, max_length=6),
+                        report_timezone: str = Query('UTC', max_length=100),
+                        require_plate_crop: bool = True,
+                        db: AsyncSession = Depends(get_db), user=Depends(admin)):
+    selected = columns if columns is not None else ['camera', 'captured_at', 'plate']
+    if not selected or len(set(selected)) != len(selected) or any(c not in EXPORT_COLUMNS for c in selected):
+        raise HTTPException(422, 'Choose one or more distinct supported report columns.')
+    try:
+        zone = ZoneInfo(report_timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise HTTPException(422, 'Choose a valid report timezone.')
+    # Reports are deliberately stricter than the investigation evidence browser.
+    report_filters = [*filters, VehicleSighting.review_state == 'confirmed',
+                      VehicleSighting.plate.is_not(None), func.trim(VehicleSighting.plate) != '']
+    if require_plate_crop:
+        report_filters += [VehicleSighting.plate_path.is_not(None), VehicleSighting.plate_path != '']
+    rows = (await db.execute(select(VehicleSighting, KnownVehicle.name, Pipeline.location_name)
+                            .outerjoin(KnownVehicle, KnownVehicle.id == VehicleSighting.known_vehicle_id)
+                            .outerjoin(Pipeline, Pipeline.pipeline_id == VehicleSighting.pipeline_id)
+                            .where(*report_filters)
+                            .order_by(VehicleSighting.captured_at, VehicleSighting.id).limit(10001))).all()
     if len(rows) > 10000:
         raise HTTPException(422, 'More than 10,000 results. Narrow the date/time or camera filters before exporting.')
-    headers = ['Sighting ID','Captured at (UTC)','Pipeline','Vehicle type','Plate','Country','Review','Known Car',
-               'OCR score (not probability)','Processing','Vehicle image','Scene image']
-    data = [headers] + [[str(s.id),utc(s.captured_at),s.pipeline_id,s.vehicle_type,s.plate,s.country,s.review_state,n,
-             s.plate_score,s.processing_state,f'/api/vehicles/sightings/{s.id}/image/vehicle',f'/api/vehicles/sightings/{s.id}/image/scene'] for s,n in rows]
-    criteria = [['Field','Value'],['Generated at (UTC)',utc(datetime.utcnow())],['Exported rows',len(rows)],
-                ['Review meaning','Confirmed means an operator reviewed this sighting. Similarity and OCR alone are not identity proof.']]
-    criteria += [[k,v] for k,v in request.query_params.items()]
-    audit(db,user,'report','vehicle_sightings','exported',{'rows':len(rows),'filters':dict(request.query_params)})
-    contents = await asyncio.to_thread(workbook,[('Vehicle sightings',data),('Report criteria',criteria)])
-    return Response(contents,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                    headers={'Content-Disposition':'attachment; filename="vehicle-sightings.xlsx"','Cache-Control':'no-store'})
+    if not rows:
+        raise HTTPException(422, 'No confirmed readable plates match these export filters. Review sightings or adjust the filters.')
+    headers = [f'Capture time ({report_timezone})' if c == 'captured_at' else EXPORT_COLUMNS[c] for c in selected]
+    data = [headers]
+    for sighting, known_name, camera_name in rows:
+        values = {'camera': camera_name or sighting.pipeline_id,
+                  'captured_at': sighting.captured_at.replace(tzinfo=timezone.utc).astimezone(zone).isoformat(sep=' ', timespec='seconds'),
+                  'plate': sighting.plate, 'country': sighting.country,
+                  'vehicle_type': sighting.vehicle_type, 'known_car': known_name}
+        data.append([values[c] for c in selected])
+    criteria = [['Field', 'Value'], ['Generated at (UTC)', utc(datetime.utcnow())],
+                ['Exported rows', len(rows)], ['Included sightings', 'Operator confirmed with a non-empty plate'],
+                ['Stored plate crop required', str(require_plate_crop)], ['Report timezone', report_timezone],
+                ['Columns', ', '.join(selected)],
+                ['Quality meaning', 'Operator-reviewed plate readings. A stored crop is not an automatic sharpness guarantee.']]
+    criteria += [[k, v] for k, v in request.query_params.multi_items()
+                 if k not in ('columns', 'ids', 'report_timezone', 'require_plate_crop')]
+    if request.query_params.getlist('ids'):
+        criteria.append(['Image-search scope', f"{len(request.query_params.getlist('ids'))} candidate sightings"])
+    audit(db, user, 'report', 'vehicle_sightings', 'exported',
+          {'rows': len(rows), 'filters': dict(request.query_params), 'columns': selected,
+           'confirmed_only': True, 'require_plate_crop': require_plate_crop, 'timezone': report_timezone})
+    contents = await asyncio.to_thread(workbook, [('Confirmed plates', data), ('Report criteria', criteria)])
+    return Response(contents, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': 'attachment; filename="confirmed-vehicle-plates.xlsx"', 'Cache-Control': 'no-store'})
 
 
 @router.get('/pipelines')

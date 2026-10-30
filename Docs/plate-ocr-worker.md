@@ -96,8 +96,9 @@ long outage. This does not stop VAS or VMS.
 
 Before operational reliance, benchmark exact plate readings on labeled day/night
 camera samples, language profiles, mixed scripts, and multiline layouts. Measure
-face processing and GPU latency under concurrent real traffic. The current
-pilot feed did not provide a fresh frame during deployment verification.
+face processing and GPU latency under concurrent real traffic. The initial 27 October verification lacked a fresh camera frame; this is a
+historical observation, not current feed status. See the [current vehicle guide](vehicle-workspace.md)
+for review, readability filters, and confirmed-plate reporting.
 
 ## Installation validation — 2026-10-27
 

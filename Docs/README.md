@@ -1,6 +1,6 @@
 # VAS operator documentation
 
-[Illustrated VAS user guide](user-guide/README.md) — Word/PDF, genuine annotated screenshots, and a verified capability checklist (isolated synthetic test, 7 October 2026).
+[Illustrated VAS user guide](user-guide/README.md) — Word/PDF, genuine annotated screenshots, and a verified capability checklist (historical isolated synthetic test, 7 October 2026; predates the vehicle pilot).
 
 [VAS deployment guide](GUIDED_INSTALLATION.md) — run `./deploy.sh`, follow the eight setup steps, verify the installation, and update an existing server. VMS has a separate `docker-start.sh` guide in its repository.
 
@@ -9,6 +9,8 @@ Start with [Offline deployment — move this same server](offline-deployment.md)
 
 These guides replace the old numbered/topic Markdown collection. Reviewed against
 the working-tree HTML, JavaScript and deployment scripts on **2026-09-24**.
+The [vehicle workspace guide](vehicle-workspace.md) was updated on **30 October 2026**
+for the redesigned UI, per-camera readability filters, and confirmed-plate Excel reports.
 Each page guide uses the HTML filename, explains its controls and provides a
 step-by-step demo with expected results. Demos are **not recorded browser tests**.
 Use approved test identities; data-changing demos should run in a test environment.
@@ -28,6 +30,7 @@ Use approved test identities; data-changing demos should run in a test environme
 | [Search history](search-history.md) | `/admin/search-history` | Administrator |
 | [Watchlists](watchlists.md) | `/admin/watchlists` | Administrator |
 | [Live alerts](live-alerts.md) | `/admin/live-alerts` | Administrator or active user with assigned pipelines; alert ownership/scope checked by the API |
+| [Vehicles / Known Cars](vehicle-workspace.md) | `/admin/vehicles` | Administrator |
 | [Pipelines](pipelines.md) | `/admin/pipelines` | Administrator |
 | [Users](users.md) | `/admin/users` | Administrator |
 | [Audit log](audit.md) | `/admin/audit` | Administrator |
@@ -44,6 +47,8 @@ Use approved test identities; data-changing demos should run in a test environme
 
 ## Shared workflows and operations
 
+- [Vehicle investigation, confirmed-plate Excel reports, and pilot deployment](vehicle-workspace.md)
+- [PaddleOCR GPU worker operations](plate-ocr-worker.md)
 - [Shared navigation, enrollment, dialogs and map controls](shared-controls.md)
 - [Offline deployment](offline-deployment.md)
 - [Backup and recovery](backup-and-recovery.md)

@@ -2,6 +2,14 @@
 
 Validated on **7 October 2026** in an isolated local instance with synthetic data.
 
+**Historical edition:** the Word/PDF, screenshots, and capability register predate
+the vehicle pilot and later UI changes. Their vehicle-unavailable finding is
+superseded by the [current vehicle workspace guide](../vehicle-workspace.md),
+including readable/unreadable filters and confirmed-plate Excel export. Use the
+[current documentation index](../README.md) for operational instructions.
+The original artifacts remain together as the record of that validation; they
+have not been regenerated or revalidated as a current release.
+
 - [Editable Word guide](VAS-User-Guide.docx)
 - [Matching PDF](VAS-User-Guide.pdf)
 - [Capability checklist](Capability-coverage.csv)
