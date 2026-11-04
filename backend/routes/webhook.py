@@ -646,6 +646,11 @@ async def webhook_handler(pipeline_id: str, payload: dict, background_tasks: Bac
 
 
 async def dispatch_webhook(pipeline_id, payload, background_tasks):
+    from backend.vehicles.ingest import predictions
+    if not settings.VEHICLE_PROCESSING_ENABLED and any(
+            isinstance(d, dict) and str(d.get('class_name', '')).lower() == 'license_plate'
+            for d in predictions(payload)):
+        raise HTTPException(503, 'Plate processing is disabled.', headers={'Retry-After': '30'})
     if settings.VEHICLE_PROCESSING_ENABLED:
         from backend.vehicles.ingest import vehicle_event, only_vehicles, accept_vehicle_event
         if vehicle_event(payload):

@@ -12,6 +12,10 @@ import urllib.request
 os.environ['YOLO_AUTOINSTALL'] = 'false'
 from flask import Flask, request, jsonify
 from PIL import Image, ImageOps
+
+# Keep Pillow decoding: Ultralytics replaces Image.open with an optional HEIF
+# fallback, which can turn malformed JPEG/PNG input into a missing-package error.
+PIL_IMAGE_OPEN = Image.open
 import numpy as np
 import torch
 from ultralytics import YOLO
@@ -71,6 +75,7 @@ def health():
 
 @app.post('/embedding')
 @app.post('/analyze')
+@app.post('/plate')
 def analyze():
     global ready, completed, failed
     if not ready:
@@ -82,15 +87,27 @@ def analyze():
         return jsonify(error='GPU busy'), 429, {'Retry-After': '1'}
     try:
         try:
-            with Image.open(BytesIO(request.get_data())) as source:
-                if source.format not in ('JPEG', 'PNG') or source.width * source.height > 4_000_000:
+            with PIL_IMAGE_OPEN(BytesIO(request.get_data())) as source:
+                if source.format not in ('JPEG', 'PNG') or min(source.size) < 8 or source.width * source.height > 4_000_000:
                     return jsonify(error='Invalid or oversized vehicle crop'), 422
                 image = ImageOps.exif_transpose(source).convert('RGB')
         except (ValueError, OSError):
             return jsonify(error='Invalid image'), 422
         frame = np.asarray(image)[:, :, ::-1].copy()
         start = time.monotonic()
-        result = {'embedding': descriptor(frame), 'embedding_version': VERSION, 'plates': []}
+        result = {'embedding': None if request.path == '/plate' else descriptor(frame),
+                  'embedding_version': None if request.path == '/plate' else VERSION, 'plates': []}
+        if request.path == '/plate':
+            # The sender already localized this plate. Do not run LPR again or
+            # invent a vehicle appearance descriptor from a plate-only crop.
+            image.thumbnail((1280, 720))
+            data = encode(image)
+            req = urllib.request.Request(os.environ['PLATE_OCR_URL'].rstrip('/') + '/recognize?profile=' + profile,
+                data=data, headers={'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'image/jpeg'})
+            with urllib.request.urlopen(req, timeout=35) as response:
+                ocr = json.load(response)
+            result['plates'].append({'bbox': [0, 0, image.width, image.height],
+                'crop_b64': base64.b64encode(data).decode(), 'ocr': ocr})
         if request.path == '/analyze':
             detection = plates.predict(frame, imgsz=640, device=0, half=True,
                                        conf=.25, max_det=3, verbose=False)[0]

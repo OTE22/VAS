@@ -3,12 +3,15 @@ import asyncio
 import base64
 from datetime import datetime, timedelta
 import logging
+import os
 from sqlalchemy import and_, or_, select, update
 from config import settings
 from db_connection import db_manager
 from db_models import VehicleSighting
 from backend.core.service_supervisor import supervised_loop
-from .common import image_path, image_from_bytes, save_image, jpeg_bytes, vision_request, plate_key
+from .common import image_path, image_from_bytes, save_image, jpeg_bytes, vision_request, plate_key, paddle_plate_request
+
+from .plate_parser import parse_plate_lines, apply_pending_ocr
 
 log = logging.getLogger(__name__)
 
@@ -30,14 +33,17 @@ async def process_one():
         sighting.processing_state = 'processing'
         sighting.attempts += 1
         sighting.lease_until = now + timedelta(seconds=120)
-        job = dict(id=sighting.id, path=sighting.vehicle_path, profile=sighting.ocr_profile,
-                   lease=sighting.lease_until, attempts=sighting.attempts)
+        job = dict(pipeline_id=sighting.pipeline_id, id=sighting.id, path=sighting.vehicle_path, profile=sighting.ocr_profile,
+                   lease=sighting.lease_until, attempts=sighting.attempts, direct_plate=sighting.vehicle_type == 'license_plate')
     try:
         def load():
             image = image_from_bytes(image_path(job['path']).read_bytes())
             return jpeg_bytes(image)
         payload = await asyncio.to_thread(load)
-        result = await vision_request('analyze', payload, job['profile'])
+        if job['direct_plate'] and job['pipeline_id'] == os.environ.get('PADDLE_LPR_PIPELINE_ID'):
+            result = await paddle_plate_request(payload)
+        else:
+            result = await vision_request('plate' if job['direct_plate'] else 'analyze', payload, job['profile'])
         stored_plates = []
         for candidate in result.get('plates', [])[:3]:
             data = base64.b64decode(candidate.pop('crop_b64'), validate=True)
@@ -50,17 +56,19 @@ async def process_one():
                 return
             sighting.embedding = result['embedding']
             sighting.embedding_version = result['embedding_version']
-            sighting.ocr_result = {'plates': stored_plates, 'inference_ms': result.get('inference_ms')}
+            for candidate in stored_plates:
+                ocr = candidate.get('ocr', {})
+                if ocr.get('mode') == 'dual_raw':
+                    candidate['parsing'] = {'version': 3, 'plate': None, 'candidates': [], 'suggestions': [],
+                        'line_indices': [], 'requires_confirmation': True, 'status': 'dual_raw_review',
+                        'raw_text': '\n'.join(l['text'] for l in ocr.get('lines', []))}
+                else:
+                    candidate['parsing'] = parse_plate_lines(ocr.get('lines', []), sighting.country)
+            sighting.ocr_result = {**(sighting.ocr_result or {}), 'plates': stored_plates, 'inference_ms': result.get('inference_ms')}
             if stored_plates:
                 sighting.plate_path = stored_plates[0]['image_path']
                 lines = stored_plates[0].get('ocr', {}).get('lines', [])
-                if sighting.review_state == 'pending':
-                    raw = ' '.join(str(line.get('text', '')) for line in lines).strip()[:64]
-                    sighting.plate = raw or None
-                    sighting.plate_key = plate_key(raw) or None
-                    sighting.plate_score = sum(float(line.get('score', 0)) for line in lines)/len(lines) if lines else None
-                    if not raw:
-                        sighting.review_state = 'unreadable'
+                apply_pending_ocr(sighting, lines, stored_plates[0]['parsing'], plate_key)
             elif sighting.review_state == 'pending':
                 sighting.review_state = 'unreadable'
             sighting.processing_state = 'done'

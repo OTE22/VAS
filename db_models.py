@@ -80,10 +80,12 @@ class VehiclePipeline(Base):
     __tablename__ = 'vehicle_pipelines'
     pipeline_id = Column(String(255), ForeignKey('pipelines.pipeline_id', ondelete='RESTRICT'), primary_key=True)
     enabled = Column(Boolean, nullable=False, default=False, server_default='false')
+    processing_purpose = Column(String(16), nullable=False, default='vehicles', server_default='vehicles')
     ocr_profile = Column(String(12), nullable=False, default='en', server_default='en')
     country = Column(String(8), nullable=False, default='LB', server_default='LB')
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    __table_args__ = (CheckConstraint("ocr_profile IN ('ar','en','latin')", name='ck_vehicle_ocr_profile'),)
+    __table_args__ = (CheckConstraint("ocr_profile IN ('ar','en','latin')", name='ck_vehicle_ocr_profile'),
+                      CheckConstraint("processing_purpose IN ('vehicles','plates','both')", name='ck_vehicle_purpose'))
 
 
 class VehicleSighting(Base):

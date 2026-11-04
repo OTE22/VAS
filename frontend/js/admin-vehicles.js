@@ -4,7 +4,7 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const state = {page:1, knownPage:1, rows:[], total:0, knownTotal:0, reviewIndex:0, review:null, known:null, references:[], imageMode:false, imageUrl:null, request:0, knownRequest:0, reviewRequest:0, knownModalRequest:0, knownBusy:false, busy:false, pipelines:[]};
-const timeLabel = value => value ? new Date(value).toLocaleString() : '—';
+const timeLabel = value => value ? new Date(value).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'medium'}) : '—';
 const stateLabel = value => ({pending:'Needs review',confirmed:'Operator confirmed',rejected:'Association rejected',unreadable:'Plate unreadable',processing:'Processing',failed:'Processing needs retry'})[value] || value;
 
 async function api(path, options={}) {
@@ -31,10 +31,14 @@ function filters() {
 }
 function cameraName(id) {return state.pipelines.find(p=>p.pipeline_id===id)?.name || id;}
 function empty(title, text) {return `<div class="empty-state"><i class="fas fa-search" aria-hidden="true"></i><h3>${escapeHTML(title)}</h3><p>${escapeHTML(text)}</p></div>`;}
+function crossingLabel(row) {
+  const direction = {entering:'Entering', leaving:'Leaving'}[row.crossing_direction];
+  return direction ? `${direction}${row.crossing_motion==='up'?' ↑':row.crossing_motion==='down'?' ↓':''}` : '';
+}
 function sightingCard(row) {
   const status=['confirmed','unreadable','rejected'].includes(row.review_state)?row.review_state:'';
   const match=row.visual_similarity !== undefined ? 'Visual similarity '+Math.round(row.visual_similarity*100)+'%' : (row.processing_state==='done'?'Evidence retained':stateLabel(row.processing_state));
-  return `<button type="button" class="vehicle-card" data-sighting="${escapeHTML(row.id)}"><div class="card-media"><img loading="lazy" src="${escapeHTML(row.image_url)}" alt="Vehicle captured ${escapeHTML(timeLabel(row.captured_at))}"><span class="card-state ${status}">${escapeHTML(stateLabel(row.review_state))}</span><span class="media-type">${escapeHTML(row.vehicle_type)}</span></div><div class="card-body"><div class="plate-row"><span class="plate-label ${row.plate?'':'missing'}">${escapeHTML(row.plate || (row.processing_state==='done'?'Plate unreadable':'Plate unavailable'))}</span><span class="plate-country">${escapeHTML(row.country)}</span></div><h3>${escapeHTML(row.known_vehicle_name || cameraName(row.pipeline_id))}</h3><p><i class="far fa-clock" aria-hidden="true"></i>${escapeHTML(timeLabel(row.captured_at))}</p>${row.known_vehicle_name?`<p><i class="fas fa-video" aria-hidden="true"></i>${escapeHTML(cameraName(row.pipeline_id))}</p>`:''}<div class="card-footer"><span>${escapeHTML(match)}</span><span>Review <i class="fas fa-arrow-right" aria-hidden="true"></i></span></div></div></button>`;
+  return `<button type="button" class="vehicle-card" data-sighting="${escapeHTML(row.id)}"><div class="card-media"><img loading="lazy" src="${escapeHTML(row.image_url)}" alt="Vehicle captured ${escapeHTML(timeLabel(row.captured_at))}"><span class="card-state ${status}">${escapeHTML(stateLabel(row.review_state))}</span><span class="media-type">${escapeHTML(row.vehicle_type==='license_plate'?'plate':row.vehicle_type)}</span></div><div class="card-body"><div class="plate-row"><span class="plate-label ${row.plate?(row.review_state==='confirmed'?'':'unconfirmed'):'missing'}">${escapeHTML(row.plate || (row.review_state==='pending' && row.processing_state==='done'?'Needs review':row.processing_state==='done'?'Plate unreadable':'Plate unavailable'))}</span><span class="plate-country">${escapeHTML(row.country)}</span></div><h3>${escapeHTML(row.known_vehicle_name || cameraName(row.pipeline_id))}</h3><p><i class="far fa-clock" aria-hidden="true"></i>${escapeHTML(timeLabel(row.captured_at))}</p>${row.known_vehicle_name?`<p><i class="fas fa-video" aria-hidden="true"></i>${escapeHTML(cameraName(row.pipeline_id))}</p>`:''}${crossingLabel(row)?`<p class="crossing-direction">${escapeHTML(crossingLabel(row))}</p>`:''}<div class="card-footer"><span>${escapeHTML(match)}</span><span>Review <i class="fas fa-arrow-right" aria-hidden="true"></i></span></div></div></button>`;
 }
 function renderActiveFilters() {
   const labels={plate:'Plate',pipeline_id:'Camera',start:'From',end:'To',review:'Review',vehicle_type:'Type',processing:'Processing',readability:'Plate readability'};
@@ -43,7 +47,7 @@ function renderActiveFilters() {
   $('#active-filters').hidden=!fields.length || state.imageMode;
   $('#active-filters').innerHTML=fields.map(el=>{
     const value=el.tagName==='SELECT'?el.selectedOptions[0].textContent:el.value.replace('T',' ');
-    return `<button type="button" data-clear-filter="${el.name}" aria-label="Remove ${labels[el.name]} filter">${labels[el.name]}: ${escapeHTML(value)} <span aria-hidden="true">×</span></button>`;
+    return `<button type="button" data-clear-filter="${el.name}" aria-label="Remove ${labels[el.name]} filter">${labels[el.name]}: ${escapeHTML(value)} <i class="fas fa-xmark" aria-hidden="true"></i></button>`;
   }).join('');
   $$('[data-clear-filter]').forEach(b=>b.addEventListener('click',()=>{
     $('#vehicle-filters').elements[b.dataset.clearFilter].value='';
@@ -72,7 +76,7 @@ function renderSightings() {
   updateResultToolbar();
   $('#sighting-results').innerHTML = state.rows.length ? `<div class="vehicle-grid">${state.rows.map(sightingCard).join('')}</div>` : empty('No sightings in this view','Adjust the date, plate, or camera filters. Unreadable plates still appear as vehicle evidence.');
   bindCards();
-  $('#sighting-page').textContent = `${state.total} sightings · Page ${state.page} of ${Math.max(1,Math.ceil(state.total/24))}`;
+  $('#sighting-page').textContent = `${state.total.toLocaleString()} sightings · Page ${state.page} of ${Math.max(1,Math.ceil(state.total/24)).toLocaleString()}`;
   $('#sighting-prev').disabled = state.page <= 1;
   $('#sighting-next').disabled = state.page*24 >= state.total;
 }
@@ -85,8 +89,8 @@ async function loadSightings() {
     const data = await api('/sightings?' + query);
     if (ticket !== state.request) return;
     state.rows = data.items; state.total = data.total;
-    const labels = [['Matching sightings','total','car','Within your current filters'],['Operator confirmed','confirmed','check-circle','Reviewed plate readings'],['Awaiting review','pending','clipboard-check','Ready for a closer look'],['Unreadable plates','unreadable','eye','Vehicle evidence retained']];
-    $('#vehicle-stats').innerHTML = labels.map(([name,key,icon,note])=>`<div><i class="fas fa-${icon}" aria-hidden="true"></i><span>${name}</span><strong>${Number(data.stats[key] || 0).toLocaleString()}</strong><small>${note}</small></div>`).join('');
+    const labels = [['Matching sightings','total'],['Operator confirmed','confirmed'],['Awaiting review','pending'],['Unreadable plates','unreadable']];
+    $('#vehicle-stats').innerHTML = labels.map(([name,key])=>`<div><span>${name}</span><strong>${Number(data.stats[key] || 0).toLocaleString()}</strong></div>`).join('');
     renderSightings();
   } catch (error) {message(error.message,true);} finally {if(ticket===state.request) $('#sighting-results').removeAttribute('aria-busy');}
 }
@@ -99,7 +103,7 @@ async function loadKnown() {
     state.knownTotal = data.total;
     $('#known-results').innerHTML = data.items.length ? data.items.map(v=>`<button type="button" class="vehicle-card" data-known="${v.id}">${v.photo_url ? `<img loading="lazy" src="${v.photo_url}?v=${v.version}" alt="${escapeHTML(v.name)}">` : '<span class="no-photo">No reference photo</span>'}<div class="card-body"><span class="plate-label">${escapeHTML(v.plate)}</span><h3>${escapeHTML(v.name)}</h3><p>${escapeHTML([v.make,v.model,v.year].filter(Boolean).join(' · ') || 'Specifications not added')}</p><p>${escapeHTML(v.color || 'Color not added')} · ${escapeHTML(v.country)}</p></div></button>`).join('') : empty('Build your reference register','Add a known car with its plate, specifications, and a clear reference photo.');
     $$('[data-known]').forEach(button=>button.addEventListener('click',()=>openKnown(button.dataset.known)));
-    $('#known-page').textContent=`${data.total} references · Page ${state.knownPage}`;
+    $('#known-page').textContent=`${data.total.toLocaleString()} references · Page ${state.knownPage}`;
     $('#known-prev').disabled=state.knownPage<=1; $('#known-next').disabled=state.knownPage*24>=data.total;
   } catch(error) {message(error.message,true);}
 }
@@ -128,7 +132,7 @@ async function openReview(index, keepMessage=false) {
   const ticket=++state.reviewRequest;
   state.reviewIndex=index; const id=state.rows[index].id;
   state.review=null; showDialog('sighting-dialog');
-  $('#review-form').reset(); if(!keepMessage) message('',false,'#review-message');
+  $('#review-form').reset(); delete $('#review-form').dataset.state; if(!keepMessage) message('',false,'#review-message');
   $('#sighting-title').textContent='Loading sighting…';
   $$('#review-form button, [form=review-form]').forEach(b=>b.disabled=true);
   try {
@@ -139,9 +143,10 @@ async function openReview(index, keepMessage=false) {
     if(ticket!==state.reviewRequest) return;
     state.review=row;
     $('#sighting-title').textContent=row.plate || 'Vehicle without a readable plate';
-    $('#review-meta').textContent=`${cameraName(row.pipeline_id)} · ${timeLabel(row.captured_at)} · ${row.vehicle_type}`;
+    $('#review-meta').textContent=`${cameraName(row.pipeline_id)} · ${timeLabel(row.captured_at)} · ${row.vehicle_type}${crossingLabel(row)?' · '+crossingLabel(row):''}`;
     $('#review-state').textContent=stateLabel(row.review_state);
     $('#review-state').dataset.state=row.review_state;
+    $('#review-form').dataset.state=row.review_state;
     $('[data-image-kind=plate]').disabled=!row.plate_url;
     $('#review-form input[name=plate]').value=row.plate || '';
     $('#review-form input[name=country]').value=row.country;
@@ -149,7 +154,8 @@ async function openReview(index, keepMessage=false) {
     $('#retry-vehicle').hidden=row.processing_state!=='failed';
     $('#review-position').textContent=`${index+1} of ${state.rows.length} in this view`;
     $('#review-prev').disabled=index===0; $('#review-next').disabled=index===state.rows.length-1;
-    $('#review-history').innerHTML=row.plate_candidates.map(p=>`<p>OCR: ${escapeHTML(p.lines.map(l=>l.text).join(' · '))}</p>`).join('')+row.history.map(h=>`<p>${escapeHTML(timeLabel(h.created_at))} · ${escapeHTML(h.action)}</p>`).join('');
+    $('#review-history').innerHTML=row.plate_candidates.map((p,i)=>`<div><strong>Raw OCR · crop ${i+1}</strong>${p.ocr_readers?.ar && p.ocr_readers?.en ? ['ar','en'].map(k=>`<section><strong>${k==='ar'?'Arabic reader':'English reader'}</strong><p dir="auto" style="white-space:pre-wrap">${escapeHTML(p.ocr_readers[k].raw_text || 'No text detected')}</p></section>`).join('')+`<p class="muted">${escapeHTML(p.ocr_reading_status || '')} · Raw readings only; review the image.</p>` : (p.lines.length ? p.lines.map(l=>`<p dir="auto">${escapeHTML(l.text)}</p>`).join('') : '<p>No text returned.</p>')}${(p.parsing?.suggestions || []).map(s=>`<button type="button" data-ocr-suggestion="${escapeHTML(s.plate)}">Use suggestion ${escapeHTML(s.plate)}</button>`).join('')}<p class="muted">${escapeHTML(p.ocr_model || '')} · Suggestions need image review and confirmation.</p></div>`).join('')+row.history.map(h=>`<p>${escapeHTML(timeLabel(h.created_at))} · ${escapeHTML(h.action)}</p>`).join('');
+    $$('[data-ocr-suggestion]').forEach(b=>b.addEventListener('click',()=>{ $('#review-form input[name=plate]').value=b.dataset.ocrSuggestion; message('Suggestion selected. Compare with the image before confirming.',false,'#review-message'); }));
     $('#plate-candidates').innerHTML=row.plate_candidates.map((p,i)=>`<button type="button" data-plate-candidate="${i}" aria-label="View plate candidate ${i+1}"><img src="${p.image_url}" alt="Plate candidate ${i+1}"></button>`).join('');
     $$('[data-plate-candidate]').forEach(b=>b.addEventListener('click',()=>setReviewImage('plate',row.plate_candidates[Number(b.dataset.plateCandidate)].image_url)));
     $('#review-filmstrip').innerHTML=state.rows.map((r,i)=>`<button type="button" data-review-index="${i}" aria-current="${i===index}" aria-label="Review sighting ${i+1}"><img src="${r.image_url}" alt="" loading="lazy"></button>`).join('');
@@ -231,12 +237,8 @@ async function loadPipelines() {
   const data=await api('/pipelines'); state.pipelines=data.items;
   const existing=$('#camera-filter').value;
   $('#camera-filter').innerHTML='<option value="">All cameras</option>'+data.items.map(p=>`<option value="${escapeHTML(p.pipeline_id)}">${escapeHTML(p.name)}</option>`).join(''); $('#camera-filter').value=existing;
-  const pilot=data.items.find(p=>p.pilot);
-  $('#pipeline-settings').innerHTML=pilot?`<form id="pipeline-form" class="pipeline-setting"><div><h3>${escapeHTML(pilot.name)}</h3><p class="muted">${data.processing_enabled?'Vehicle worker: '+escapeHTML(data.worker_status || 'checking'):'Vehicle processing is not enabled in this deployment'}</p></div><label class="inline-check"><input name="enabled" type="checkbox" ${pilot.enabled?'checked':''}> Accept vehicle events</label><label>OCR language<select name="ocr_profile"><option value="en">English / numbers</option><option value="ar">Arabic</option><option value="latin">Latin languages</option></select></label><label>Country<input name="country" maxlength="8" value="${escapeHTML(pilot.country)}" required pattern="[A-Za-z]{2,8}"></label><button class="primary" type="submit">Save pipeline</button></form>`:empty('Pilot camera is not registered','The camera must exist in VAS before vehicle processing can be enabled.');
-  if(pilot) {
-    $('#pipeline-form select').value=pilot.ocr_profile;
-    $('#pipeline-form').addEventListener('submit',async e=>{e.preventDefault();const form=new FormData(e.currentTarget);try{await api('/pipelines/'+encodeURIComponent(pilot.pipeline_id),{method:'PUT',body:JSON.stringify({enabled:form.has('enabled'),ocr_profile:form.get('ocr_profile'),country:form.get('country')})});message('Pipeline settings saved.');await loadPipelines();}catch(error){message(error.message,true);}});
-  }
+  $('#pipeline-settings').innerHTML=data.items.length ? data.items.map(p=>`<form class="pipeline-setting" data-vehicle-pipeline="${escapeHTML(p.pipeline_id)}"><div><h3>${escapeHTML(p.name)}</h3><p class="muted">${data.processing_enabled?'Worker: '+escapeHTML(data.worker_status || 'checking'):'Processing is disabled'}</p></div><label class="inline-check"><input name="enabled" type="checkbox" ${p.enabled?'checked':''}> Accept events</label><label>Accept detection type<select name="processing_purpose">${[['vehicles','Vehicles → find and read plates'],['plates','Direct plate detections → OCR'],['both','Vehicles and direct plates']].map(([v,t])=>`<option value="${v}" ${p.processing_purpose===v?'selected':''}>${t}</option>`).join('')}</select></label>${p.dual_ocr_pilot ? '<p class="muted">LPR pilot: PaddleOCR Arabic + English readers. Raw results require review.</p>' : ''}<label>Saved OCR profile<select name="ocr_profile">${[['en','Arabic + English (EasyOCR)'],['ar','Arabic + English (legacy ar setting)'],['latin','Arabic + English (legacy latin setting)']].map(([v,label])=>`<option value="${v}" ${p.ocr_profile===v?'selected':''}>${label}</option>`).join('')}</select></label><label>Country<input name="country" maxlength="8" value="${escapeHTML(p.country)}" required pattern="[A-Za-z]{2,8}"></label><button class="primary" type="submit">Save pipeline</button></form>`).join('') : empty('No registered cameras','Register a camera pipeline before enabling processing.');
+  document.querySelectorAll('[data-vehicle-pipeline]').forEach(element=>element.addEventListener('submit',async e=>{e.preventDefault();const form=new FormData(element);try{await api('/pipelines/'+encodeURIComponent(element.dataset.vehiclePipeline),{method:'PUT',body:JSON.stringify({enabled:form.has('enabled'),processing_purpose:form.get('processing_purpose'),ocr_profile:form.get('ocr_profile'),country:form.get('country')})});message('Pipeline settings saved.');await loadPipelines();}catch(error){message(error.message,true);}}));
 }
 function openExport() {
   const form=$('#export-form');form.reset();message('',false,'#export-message');

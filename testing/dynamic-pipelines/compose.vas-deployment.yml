@@ -1,0 +1,14 @@
+# Apply after the existing production/GPU/vehicles overlays during the rollout.
+services:
+  migrate:
+    image: vas-vehicles:dynamic-20261030
+    environment:
+      MIGRATIONS_EXPECTED_HEAD: a030b001plate
+  face_recognition:
+    image: vas-vehicles:dynamic-20261030
+    environment:
+      MIGRATIONS_EXPECTED_HEAD: a030b001plate
+  ml_worker:
+    image: vas-vehicles:dynamic-20261030
+    environment:
+      MIGRATIONS_EXPECTED_HEAD: a030b001plate

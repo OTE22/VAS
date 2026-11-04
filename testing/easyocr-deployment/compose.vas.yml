@@ -1,0 +1,3 @@
+services:
+  face_recognition:
+    image: vas-vehicles:easyocr-20261030

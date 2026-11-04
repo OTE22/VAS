@@ -1,0 +1,50 @@
+{
+  "base_commit": "c82a4a6118368663f5080fbd906abd6813e0faab",
+  "status": "test only, not deployed",
+  "files": {
+    "InferenceNode/processing_contract.py": {
+      "original_sha256": null,
+      "test_sha256": "3512985551176892c55a0bc778fce7607986ce5b950808707bac8a9c24c22259"
+    },
+    "InferenceNode/pipeline_form.py": {
+      "original_sha256": "dceb59611da7b8ce16d749110185353fe0b9d2a0852a6e643959ef980efb1ff1",
+      "test_sha256": "4c8608132adef2e9df308bb4cc2b5a9b5c2334d65b81fe64828a21a6cef3568b"
+    },
+    "InferenceNode/pipeline_manager.py": {
+      "original_sha256": "bdcd5b747563a5f11d1a62f47edda0ca713951c2d41e3dcf1e30dd7a8fa85a93",
+      "test_sha256": "8e1e6d11d838cd991342680237e3451797ea097ec35c5f15569894609dfa7a6f"
+    },
+    "InferenceNode/pipeline.py": {
+      "original_sha256": "b738a121096c7fc414f97d0933a69a94b446b215be0823c4643933aeca32fdd4",
+      "test_sha256": "300518751ae231fedf5f5a441cf4d0b553d2e96a412c955ba81c8d695c8589ad"
+    },
+    "InferenceNode/templates/pipeline_builder.html": {
+      "original_sha256": "da5d4c9156a5eab838ba3c322bad6113459d926bae4107a64c6bea147cc95b2a",
+      "test_sha256": "b862c20e8aefcf2cb8db966a29f70276db2d2d4834139f1feff18af22abc93b7"
+    },
+    "requirements.txt": {
+      "original_sha256": "9fdc0e05f080996cb255ea970357568de2784619dcd0965990c5565b07f4ba8a",
+      "test_sha256": "e481a4921694937215f16fee361ac53efca22efd9caf97f3b668b1e5e20be33a"
+    },
+    "tests/test_processing_contract.py": {
+      "original_sha256": null,
+      "test_sha256": "0b7400414d435f3e201f00c774e44870deb7a89aba08fe8dcd63fed14d2dd65c"
+    },
+    "tests/test_pipeline_persistence_contract.py": {
+      "original_sha256": "72b8384a3e0ed3ebc6312b1b6071223f177dc4cedd515a03d88bdc597ac1fe50",
+      "test_sha256": "ad98d14a34254fbe276d185e38af195522350fbac8fcb6db2dbcbed7519e9a62"
+    },
+    "tests/pipeline_builder_edit.test.mjs": {
+      "original_sha256": "bfcb3bd8ec27f94d3b398d804b95f99a6eb38a0a0668eb10b21b7c172aaee112",
+      "test_sha256": "3421da04b1b081b18e1992e819169df6dfe5fca8af94d470b99af1be3457e8ca"
+    },
+    "tests/pipeline_builder_safety.test.mjs": {
+      "original_sha256": "374c1a54c32f1857f0a603f9c6ed23424af011f1a3ecbeaebed111f1baeee3e8",
+      "test_sha256": "0943be50d04e37c95b8e23da3c936c248ec7f945958fa1b24445293695fa39f1"
+    },
+    "tests/processing_builder.test.mjs": {
+      "original_sha256": null,
+      "test_sha256": "4b980440176a8d1383cb12fdbd4f0e7bcbd69fb573937c6b201884a8de13acae"
+    }
+  }
+}

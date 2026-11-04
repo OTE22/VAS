@@ -51,6 +51,9 @@ def setup():
         migration=importlib.util.module_from_spec(spec);spec.loader.exec_module(migration)
         with Operations.context(MigrationContext.configure(conn)):
             migration.upgrade()
+            spec=importlib.util.spec_from_file_location('dynamic_migration','alembic/versions/a030b001plate_dynamic_pipeline.py')
+            dynamic=importlib.util.module_from_spec(spec);spec.loader.exec_module(dynamic)
+            dynamic.upgrade()
     with Session(engine) as db:
         if not db.get(User,1):
             db.add(User(id=1,username='vehicle_test_admin',email='vehicle-test@example.invalid',password_hash='unused',role='admin'))
@@ -89,7 +92,8 @@ async def main():
         person=(await check('GET','/people?q=Vehicle')).json()['items'][0]
         link=(await check('POST','/known/'+car['id']+'/people',201,json={'identity_id':person['id'],'relationship_type':'associated','evidence':'Reviewed test reference'})).json()
         await check('POST','/known/'+car['id']+'/people/'+link['id']+'/revoke')
-        await check('PUT','/pipelines/other-test-camera',422,json={'enabled':True})
+        await check('PUT','/pipelines/missing-camera',404,json={'enabled':True})
+        await check('PUT','/pipelines/other-test-camera',json={'enabled':False,'processing_purpose':'plates'})
         await check('PUT','/pipelines/'+PILOT,json={'enabled':True,'ocr_profile':'en','country':'LB'})
         payload={'event_id':uuid.uuid4().hex,'captured_at':datetime.now(timezone.utc).isoformat(),
                  'image':base64.b64encode(png()).decode(),'results':{'predictions':[{'class_name':'car','confidence':.92,'bbox':[0,0,600,300],'track_id':7}]}}
@@ -112,7 +116,7 @@ async def main():
         try: await processing.process_one()
         finally: processing.vision_request=original
         row=(await check('GET','/sightings/'+row['id'])).json()
-        assert row['processing_state']=='done' and row['plate']=='B 123456' and len(row['reference_candidates'])==1,row
+        assert row['processing_state']=='done' and row['plate']=='B123456' and len(row['reference_candidates'])==1,row
         await check('GET','/sightings/'+row['id']+'/image/plate')
         await check('GET','/export.xlsx?ids='+row['id'],422)  # OCR text alone is not confirmation
         confirmed=(await check('POST','/sightings/'+row['id']+'/review',json={'version':row['version'],'decision':'confirm','plate':'B123456','country':'LB','known_vehicle_id':car['id']})).json()
@@ -185,12 +189,81 @@ async def main():
         await processing.process_one()
         detail=(await check('GET','/sightings/'+row['id'])).json()
         assert detail['processing_state']=='failed' and detail['error_code']=='WorkerLeaseExpired'
+        # Dynamic camera names, explicit plate mode, contract routing and dedup.
+        import copy
+        plate_event=copy.deepcopy(payload)
+        plate_event['event_id']=uuid.uuid4().hex
+        plate_event['schema_version']=1
+        plate_event['results']['predictions'][0]['class_name']='license_plate'
+        assert ingest.vehicle_event(plate_event) and ingest.only_vehicles(plate_event)
+        assert (await ingest.accept_vehicle_event('other-test-camera',plate_event))['status']=='vehicle_disabled'
+        assert (await ingest.accept_vehicle_event('brand-new-camera', {**plate_event,'pipeline_name':'Parking Gate'}))['status']=='vehicle_disabled'
+        discovered=(await check('GET','/pipelines')).json()['items']
+        assert any(p['pipeline_id']=='brand-new-camera' and p['name']=='Parking Gate' and not p['enabled'] for p in discovered)
+        await check('PUT','/pipelines/other-test-camera',json={'enabled':True,'processing_purpose':'plates'})
+        try:
+            await ingest.accept_vehicle_event('other-test-camera',payload)
+            raise AssertionError('Wrong event mode accepted')
+        except vehicles.HTTPException as exc: assert exc.status_code==422
+        for patch in ({'schema_version':99}, {'results':{'predictions':[{'class_name':'license_plate','bbox':[0,0,1,1],'confidence':.9}]}}, {'event_id':''}):
+            bad={**plate_event,'event_id':uuid.uuid4().hex,**patch}
+            try:
+                await ingest.accept_vehicle_event('other-test-camera',bad)
+                raise AssertionError('Malformed plate event accepted')
+            except vehicles.HTTPException as exc: assert exc.status_code==422
+        outputs=await asyncio.gather(*(ingest.accept_vehicle_event('other-test-camera',plate_event) for _ in range(3)))
+        assert sum(o['queued'] for o in outputs)==1
+        async def plate_ocr(operation,payload,profile='en'):
+            assert operation=='plate',operation
+            return {'embedding':None,'embedding_version':None,'plates':[{
+                'crop_b64':base64.b64encode(png('N146092')).decode(),
+                'ocr':{'lines':[{'text':'N 146092','score':.9}]}}]}
+        processing.vision_request=plate_ocr
+        try: await processing.process_one()
+        finally: processing.vision_request=original_processing
+        async with db_manager.get_session() as db:
+            direct=await db.scalar(select(VehicleSighting).where(VehicleSighting.event_id==plate_event['event_id']))
+            assert direct.processing_state=='done' and direct.plate_key=='N146092'
+            assert direct.embedding is None and direct.embedding_version is None
+            assert direct.review_state=='pending' and direct.vehicle_type=='license_plate'
+            assert direct.plate_path and direct.scene_path
+            camera=await db.scalar(select(Pipeline).where(Pipeline.pipeline_id=='other-test-camera'))
+            camera.location_name='Renamed entrance'
+        assert (await ingest.accept_vehicle_event('other-test-camera',plate_event))['status']=='duplicate'
+        assert (await check('GET','/sightings?vehicle_type=license_plate')).json()['total']==1
+        await check('GET','/export.xlsx?pipeline_id=other-test-camera',422)
+        await check('PUT','/pipelines/other-test-camera',422,json={'enabled':True,'processing_purpose':'invalid'})
+        # Exercise the real authenticated webhook router, not only its ingest helper.
+        from backend.routes import webhook as webhook_routes
+        from fastapi.responses import JSONResponse
+        app.include_router(webhook_routes.router)
+        settings.WEBHOOK_AUTH_MODE='enforce'
+        settings.WEBHOOK_API_KEYS='offline-dynamic-webhook-test-key-00000000'
+        settings.VEHICLE_PROCESSING_ENABLED=True
+        endpoint='/webhook/other-test-camera'
+        assert (await client.post(endpoint,json=plate_event)).status_code==401
+        headers={'X-Webhook-Key':settings.WEBHOOK_API_KEYS}
+        response=await client.post(endpoint,json=plate_event,headers=headers)
+        assert response.status_code==202 and response.json()['status']=='duplicate',response.text
+        settings.VEHICLE_PROCESSING_ENABLED=False
+        assert (await client.post(endpoint,json=plate_event,headers=headers)).status_code==503
+        settings.VEHICLE_PROCESSING_ENABLED=True
+        original_handler=webhook_routes.webhook_handler
+        face_calls=[]
+        async def face_handler(pipeline_id,payload,background_tasks):
+            face_calls.append(payload)
+            return JSONResponse({'status':'face_route_unchanged'})
+        webhook_routes.webhook_handler=face_handler
+        try:
+            response=await client.post(endpoint,json={'predictions':[{'class_name':'person'}]},headers=headers)
+            assert response.status_code==200 and len(face_calls)==1,response.text
+        finally:webhook_routes.webhook_handler=original_handler
         # API without the admin override must reject anonymous access.
         app.dependency_overrides.clear()
         response=await client.get('/api/vehicles/known')
         assert response.status_code in (401,403),response.status_code
     await db_manager.engine.dispose()
-    print('PASS: schema, admin access, CSRF, known-car photo, duplicate plate normalization, edit conflict, person links, pilot scope, concurrent webhook dedup, durable processing, review/rejection, image retrieval, image search including unknown plates, time filters and XLSX export.')
+    print('PASS: schema, admin access, CSRF, known-car photo, duplicate plate normalization, edit conflict, person links, dynamic pipeline modes, direct plate OCR, rename stability, concurrent webhook dedup, durable processing, review/rejection, image retrieval, image search including unknown plates, time filters and XLSX export.')
 
 
 if __name__=='__main__': asyncio.run(main())

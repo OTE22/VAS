@@ -1,0 +1,4 @@
+# Apply after docker/docker-compose.plate-ocr.yml.
+services:
+  vehicle-vision:
+    image: vas-vehicle-vision:dynamic-20261030

@@ -1,0 +1,12 @@
+[
+  {
+    "file": "craft_mlt_25k.pth",
+    "bytes": 83152330,
+    "sha256": "4a5efbfb48b4081100544e75e1e2b57f8de3d84f213004b14b85fd4b3748db17"
+  },
+  {
+    "file": "arabic.pth",
+    "bytes": 215400714,
+    "sha256": "2a9afd42c374deb98aed0b53c9b77d75e1d00d4e0501f3b0276c54190c89b1a8"
+  }
+]

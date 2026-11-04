@@ -1,0 +1,389 @@
+--- /dev/null
++++ b/InferenceNode/processing_contract.py
+@@ -0,0 +1,55 @@
++"""Explicit detection semantics independent of model filename or camera name."""
++from copy import deepcopy
++
++VEHICLES = {'car', 'truck', 'bus', 'motorcycle', 'vehicle'}
++PURPOSES = {'faces': {'person', 'face'}, 'vehicles': VEHICLES,
++            'plates': {'license_plate'}, 'mixed': VEHICLES | {'person', 'face', 'license_plate'}}
++
++
++def validate_processing(value=None, model_names=None):
++    if value is None:
++        return {'purpose': 'legacy', 'class_mapping': {}}
++    if not isinstance(value, dict):
++        raise ValueError('Processing settings must be an object.')
++    purpose = value.get('purpose', 'legacy')
++    mapping = value.get('class_mapping', {})
++    if not isinstance(mapping, dict) or len(mapping) > 100:
++        raise ValueError('Provide at most 100 class mappings.')
++    if purpose == 'legacy':
++        if mapping:
++            raise ValueError('Choose a processing purpose before mapping classes.')
++        return {'purpose': purpose, 'class_mapping': {}}
++    if purpose not in PURPOSES:
++        raise ValueError('Unsupported processing purpose.')
++    if not mapping:
++        raise ValueError('Map at least one model class to a detection type.')
++    normalized = {}
++    for source, target in mapping.items():
++        if not isinstance(source, str) or not source.strip() or len(source) > 128:
++            raise ValueError('Model class labels must be nonempty text up to 128 characters.')
++        key = source.strip().lower()
++        if key in normalized or not isinstance(target, str) or target not in PURPOSES[purpose]:
++            raise ValueError('Duplicate class or detection type incompatible with the purpose.')
++        normalized[key] = target
++    if model_names is not None:
++        names = model_names.values() if isinstance(model_names, dict) else model_names
++        known = {str(name).strip().lower() for name in names}
++        unknown = set(normalized) - known
++        if unknown:
++            raise ValueError('Mapped labels are absent from the loaded model: ' + ', '.join(sorted(unknown)))
++    return {'purpose': purpose, 'class_mapping': normalized}
++
++
++def map_detection(detection, processing):
++    if processing['purpose'] == 'legacy':
++        return detection
++    label = str(detection.get('class_name', '')).strip().lower()
++    target = processing['class_mapping'].get(label)
++    if target is None:
++        return None
++    result = deepcopy(detection)
++    result['source_class_name'] = detection.get('class_name')
++    result['class_name'] = target
++    result['detection_type'] = 'plate' if target == 'license_plate' else ('vehicle' if target in VEHICLES else 'person')
++    result['bbox_format'] = 'xyxy'
++    return result
+--- a/InferenceNode/pipeline_form.py
++++ b/InferenceNode/pipeline_form.py
+@@ -10,6 +10,12 @@
+     data = deepcopy(data)
+     if 'name' in data and (not isinstance(data['name'], str) or not data['name'].strip()):
+         raise ValueError('Pipeline name is required')
++
++    if 'processing' in data:
++        from .processing_contract import validate_processing
++        data['processing'] = validate_processing(data['processing'])
++        if data['processing']['purpose'] != 'legacy' and data.get('model', {}).get('engine_type') == 'pass':
++            raise ValueError('Processing requires a detection model.')
+ 
+     source_id = data.pop('source_pipeline_id', None)
+     if source_id:
+--- a/InferenceNode/pipeline_manager.py
++++ b/InferenceNode/pipeline_manager.py
+@@ -235,6 +235,7 @@
+             'frame_source': config['frame_source'],
+             'model': config['model'],
+             'destinations': processed_destinations,
++            'processing': config.get('processing', {'purpose': 'legacy', 'class_mapping': {}}),
+             'created_date': datetime.now().isoformat(),
+             'status': 'stopped',
+             'inference_enabled': config.get('inference_enabled', True),
+@@ -283,6 +284,7 @@
+             'frame_source': json.loads(json.dumps(src.get('frame_source') or {})),
+             'model': json.loads(json.dumps(src.get('model') or {})),
+             'destinations': destinations,
++            'processing': json.loads(json.dumps(src.get('processing', {'purpose': 'legacy', 'class_mapping': {}}))),
+             'created_date': datetime.now().isoformat(),
+             'status': 'stopped',
+             'inference_enabled': src.get('inference_enabled', True),
+@@ -413,7 +415,7 @@
+     
+     # Fields whose change requires a full runtime rebuild - they cannot be applied to
+     # an already-running pipeline without leaving DB config and runtime out of step.
+-    RUNTIME_AFFECTING_FIELDS = ('frame_source', 'model', 'destinations')
++    RUNTIME_AFFECTING_FIELDS = ('frame_source', 'model', 'destinations', 'processing')
+ 
+     def delete_pipeline(self, pipeline_id: str) -> bool:
+         """Stop the runtime and remove pipeline-specific artefacts.
+@@ -498,6 +500,10 @@
+         if 'destinations' in config:
+             config['destinations'] = unredact_into(pipeline_data.get('destinations') or [],
+                                                    config['destinations'])
++
++        if 'processing' in config:
++            from .processing_contract import validate_processing
++            pipeline_data['processing'] = validate_processing(config['processing'])
+ 
+         # Update basic info
+         if 'name' in config:
+@@ -1219,7 +1225,8 @@
+             frame_source_config=final_frame_config,
+             inference_engine_config=inference_config,
+             result_publisher=pipeline_publisher,
+-            detection_config=config.get('detection_config')
++            detection_config=config.get('detection_config'),
++            processing=config.get('processing')
+         )
+         
+         # Thumbnails: capture into staging; the callback promotes + registers (PostgreSQL)
+--- a/InferenceNode/pipeline.py
++++ b/InferenceNode/pipeline.py
+@@ -60,6 +60,8 @@
+         self.node_id = os.getenv("ARMYEYE_NODE_ID", "")
+         self.pipeline_name = ""  # Human-readable builder name, set by PipelineManager
+         self.logger = logging.getLogger(f'InferencePipeline.{self.id[:8]}')
++        from InferenceNode.processing_contract import validate_processing
++        self.processing = validate_processing()
+         self.nodes = []
+         self.source : VideoCaptureBase
+         self.inference_engine : BaseInferenceEngine
+@@ -566,6 +568,8 @@
+         # within its dedup TTL - idempotent deduplication within that window,
+         # NOT exactly-once processing.
+         return {
++            "schema_version": 1,
++            "processing_purpose": self.processing["purpose"],
+             "event_id": uuid.uuid4().hex,
+             "processing_feedback": str(det.get('class_name', '')).lower() == 'person',
+             "node_id": self.node_id or self.id,
+@@ -1595,6 +1599,10 @@
+                     # 1) Update candidates for every kept detection FIRST (so the
+                     #    current frame is considered before deciding the best).
+                     for det in all_detections:
++                        from InferenceNode.processing_contract import map_detection
++                        det = map_detection(det, self.processing)
++                        if det is None:
++                            continue
+                         class_name = det.get("class_name", "").lower()
+                         confidence = det.get("confidence", 0)
+ 
+@@ -1775,7 +1783,7 @@
+         # and a typo like 5000 should not read as a meaningful setting.
+         self.TARGET_INFERENCE_FPS = num('target_inference_fps', self.TARGET_INFERENCE_FPS, 0.0, 1000.0)
+ 
+-    def configure(self, frame_source_config, inference_engine_config, result_publisher: ResultPublisher, detection_config=None):
++    def configure(self, frame_source_config, inference_engine_config, result_publisher: ResultPublisher, detection_config=None, processing=None):
+ 
+         self._frame_source_config = frame_source_config  # Store for auto-delete functionality
+         from InferenceNode.capture_options import configure_ip_capture
+@@ -1787,6 +1795,20 @@
+             self._disconnect_source()
+             raise RuntimeError('Inference model failed to load')
+ 
++        from InferenceNode.processing_contract import validate_processing, PURPOSES
++        self.processing = validate_processing(processing)
++        if self.processing['purpose'] != 'legacy':
++            model = getattr(self.inference_engine, 'model', None)
++            names = getattr(model, 'names', None)
++            if names is None:
++                self._disconnect_source()
++                raise ValueError('This engine cannot expose model labels for processing validation.')
++            try:
++                self.processing = validate_processing(processing, names)
++            except ValueError:
++                self._disconnect_source()
++                raise
++            self.ALLOWED_LIST = PURPOSES[self.processing['purpose']]
+         self.result_publisher = result_publisher
+ 
+         # Optional detection/publisher overrides from the pipeline config (validated)
+--- a/InferenceNode/templates/pipeline_builder.html
++++ b/InferenceNode/templates/pipeline_builder.html
+@@ -536,6 +536,20 @@
+ 
+                     <hr class="my-4">
+ 
++                    <div class="step-section mb-4">
++                        <h5>Processing purpose</h5>
++                        <select id="processingPurpose" class="form-select">
++                          <option value="legacy">Existing detection behavior</option>
++                          <option value="faces">People / faces</option>
++                          <option value="vehicles">Vehicles → find and read plates in VAS</option>
++                          <option value="plates">Direct plate detections → read in VAS</option>
++                          <option value="mixed">People, vehicles and plates</option>
++                        </select>
++                        <label for="processingMappings" class="form-label mt-2">Model class mappings</label>
++                        <textarea id="processingMappings" class="form-control" rows="3" placeholder="license plate=license_plate"></textarea>
++                        <p class="text-muted">One mapping per line: model label=detection type. Types: person, face, car, truck, bus, motorcycle, vehicle, license_plate. Unmapped labels are not sent. Exact model labels are checked before startup. VAS must also enable this pipeline and its event type.</p>
++                        <button type="button" class="btn btn-outline-primary" id="checkProcessingMappings">Check mappings</button>
++                    </div>
+                     <!-- Step 2: Model Selection -->
+                     <div class="step-section mb-4" id="modelSelectionStep">
+                         <h6 class="text-primary">
+@@ -3130,6 +3144,21 @@
+     showAlert('success', `Template "${templateName}" loaded`);
+ }
+ 
++function collectProcessingSettings() {
++    const purpose = document.getElementById('processingPurpose').value;
++    const mapping = {};
++    const allowed = {legacy:[],faces:['person','face'],vehicles:['car','truck','bus','motorcycle','vehicle'],plates:['license_plate'],mixed:['person','face','car','truck','bus','motorcycle','vehicle','license_plate']};
++    for (const line of document.getElementById('processingMappings').value.split('\n').filter(v=>v.trim())) {
++        const parts = line.split('=');
++        const source = parts[0].trim().toLowerCase(), target = (parts[1] || '').trim();
++        if(parts.length!==2 || !source || source.length>128 || Object.prototype.hasOwnProperty.call(mapping,source) || !allowed[purpose].includes(target)) throw new Error('Check the class mappings: use unique model labels and detection types supported by the selected purpose.');
++        Object.defineProperty(mapping, source, {value:target, enumerable:true});
++    }
++    if(purpose!=='legacy' && !Object.keys(mapping).length) throw new Error('Map at least one model class.');
++    return {purpose, class_mapping:mapping};
++}
++document.getElementById('checkProcessingMappings').addEventListener('click',()=>{try{collectProcessingSettings();showAlert('success','Mapping format is valid. Model labels are checked at startup; this does not test webhook delivery.');}catch(error){showAlert('error',error.message);}});
++
+ // Pipeline form submission
+ document.getElementById('pipelineForm').addEventListener('submit', async function(e) {
+     e.preventDefault();
+@@ -3147,6 +3176,8 @@
+         return;
+     }
+     
++    let processing;
++    try { processing=collectProcessingSettings(); } catch(error) {showAlert('error',error.message);return;}
+     // Collect all form data
+     const pipelineConfig = {
+         name: document.getElementById('pipelineName').value,
+@@ -3161,7 +3192,8 @@
+             engine_type: document.getElementById('inferenceEngine').value,
+             device: document.getElementById('inferenceDevice').value
+         },
+-        destinations: currentDestinations
++        destinations: currentDestinations,
++        processing
+     };
+     
+     // Validate required fields
+@@ -3322,6 +3354,8 @@
+         // Populate basic info
+         document.getElementById('pipelineName').value = pipeline.name || '';
+         document.getElementById('pipelineDescription').value = pipeline.description || '';
++        document.getElementById('processingPurpose').value = pipeline.processing?.purpose || 'legacy';
++        document.getElementById('processingMappings').value = Object.entries(pipeline.processing?.class_mapping || {}).map(([k,v])=>`${k}=${v}`).join('\n');
+         
+         // Populate frame source
+         const frameSource = pipeline.frame_source || {};
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -76,3 +76,7 @@
+ pytest>=6.0.0
+ black>=21.0.0
+ flake8>=3.9.0
++
++# Legacy YOLO checkpoint configuration dependencies (including LPR.pt).
++omegaconf==2.3.0
++antlr4-python3-runtime==4.9.3
+--- /dev/null
++++ b/tests/test_processing_contract.py
+@@ -0,0 +1,55 @@
++import importlib.util
++from pathlib import Path
++import pytest
++spec=importlib.util.spec_from_file_location('contract',Path(__file__).resolve().parents[1]/'InferenceNode/processing_contract.py')
++c=importlib.util.module_from_spec(spec);spec.loader.exec_module(c)
++
++
++def test_legacy_preserves_detection():
++    d={'class_name':'person','bbox':[1,2,3,4]}
++    assert c.map_detection(d,c.validate_processing()) is d
++
++
++def test_custom_plate_label_and_source_evidence():
++    cfg=c.validate_processing({'purpose':'plates','class_mapping':{'Number Plate':'license_plate'}},{0:'Number Plate'})
++    d={'class_name':'Number Plate','bbox':[1,2,30,40],'track_id':8}
++    mapped=c.map_detection(d,cfg)
++    assert mapped['class_name']=='license_plate' and mapped['source_class_name']=='Number Plate'
++    assert mapped['detection_type']=='plate' and mapped['bbox_format']=='xyxy'
++    assert d['class_name']=='Number Plate'
++    assert c.map_detection({'class_name':'car'},cfg) is None
++
++
++@pytest.mark.parametrize('cfg',[
++    {'purpose':'unknown'}, {'purpose':'plates','class_mapping':{}},
++    {'purpose':'plates','class_mapping':{'car':'person'}},
++    {'purpose':'legacy','class_mapping':{'car':'car'}},
++    {'purpose':'plates','class_mapping':{'Plate':'license_plate','plate':'license_plate'}}])
++def test_invalid_configuration(cfg):
++    with pytest.raises(ValueError):c.validate_processing(cfg)
++
++
++def test_wrong_model_rejected():
++    with pytest.raises(ValueError):c.validate_processing({'purpose':'plates','class_mapping':{'plate':'license_plate'}},{0:'person',2:'car'})
++
++
++def test_mixed_keeps_face_and_vehicle_semantics():
++    cfg=c.validate_processing({'purpose':'mixed','class_mapping':{'human':'person','automobile':'car'}})
++    assert c.map_detection({'class_name':'human'},cfg)['class_name']=='person'
++    assert c.map_detection({'class_name':'automobile'},cfg)['detection_type']=='vehicle'
++
++
++def test_real_publisher_payload_preserves_identity_and_type():
++    from InferenceNode.pipeline import InferencePipeline
++    pipeline=InferencePipeline()
++    pipeline.id='stable-camera-id'
++    pipeline.pipeline_name='Renamed parking camera'
++    pipeline.processing=c.validate_processing({'purpose':'plates','class_mapping':{'License_Plate':'license_plate'}})
++    det=c.map_detection({'class_name':'License_Plate','bbox':[10,20,100,80],'confidence':.91,'track_id':7},pipeline.processing)
++    payload=pipeline._build_payload(det,{})
++    assert payload['schema_version']==1 and payload['pipeline_id']=='stable-camera-id'
++    assert payload['pipeline_name']=='Renamed parking camera'
++    assert payload['processing_feedback'] is False
++    assert payload['results']['predictions'][0]['source_class_name']=='License_Plate'
++    assert payload['results']['predictions'][0]['class_name']=='license_plate'
++    assert payload['event_id']
+--- a/tests/test_pipeline_persistence_contract.py
++++ b/tests/test_pipeline_persistence_contract.py
+@@ -281,3 +281,16 @@
+                             "0005_pipeline_model_integrity.py"), encoding="utf-8").read()
+     assert "UNKNOWN_MODEL" in src and "left NULL, reported, NOT guessed" in src
+     assert "for pid, mid in valid:" in src            # back-fill VALID rows only
++
++
++def test_processing_create_edit_duplicate_and_running_guard(env):
++    cfg=_builder_payload('Any camera name')
++    cfg['processing']={'purpose':'plates','class_mapping':{'License plate':'license_plate'}}
++    pid=_create(env,cfg)
++    assert ps.get_pipeline_for_user(pid,env['admin'],'view')['config']['processing']==cfg['processing']
++    new_id, duplicate=env['pm'].build_duplicate_definition(pid)
++    assert duplicate['processing']==cfg['processing']
++    assert env['pm'].requires_stop_for_update({'processing':cfg['processing']})
++    assert env['pm'].update_pipeline(pid,{'processing':{'purpose':'vehicles','class_mapping':{'Car':'car'}}})
++    saved=ps.get_pipeline_for_user(pid,env['admin'],'view')['config']['processing']
++    assert saved=={'purpose':'vehicles','class_mapping':{'car':'car'}}
+--- a/tests/pipeline_builder_edit.test.mjs
++++ b/tests/pipeline_builder_edit.test.mjs
+@@ -17,7 +17,7 @@
+         inference_enabled: false,
+         destinations: [{id: 'dest-1', type: 'null', config: {}, enabled: false}],
+     };
+-    const controls = Object.fromEntries(['submitButton', 'topSubmitButton', 'resetButton', 'saveButtonText', 'resetButtonText', 'pipelineName', 'pipelineDescription', 'editingRunningNotice', 'inferenceEnabled'].map(id => [id, {value: '', disabled: false, hidden: true}]));
++    const controls = Object.fromEntries(['submitButton', 'topSubmitButton', 'resetButton', 'saveButtonText', 'resetButtonText', 'pipelineName', 'pipelineDescription', 'editingRunningNotice', 'inferenceEnabled', 'processingPurpose', 'processingMappings'].map(id => [id, {value: '', disabled: false, hidden: true}]));
+     const alerts = [], requests = [], state = {};
+     const window = {__loadersReady: ready, location: {href: 'http://localhost/pipeline-builder'}, history: {replaceState: (_, __, url) => {window.location.href = String(url);}}};
+     const ctx = vm.createContext({
+--- a/tests/pipeline_builder_safety.test.mjs
++++ b/tests/pipeline_builder_safety.test.mjs
+@@ -3,8 +3,9 @@
+ function fn(name){let a=source.indexOf(`function ${name}(`);if(source.slice(a-6,a)==='async ')a-=6;return source.slice(a,source.indexOf('\n}\n',a)+3)}
+ function saveHarness(){
+  let handler,resolve;const sent=[],alerts=[];
+- const controls={pipelineForm:{dataset:{},addEventListener:(e,f)=>handler=f},pipelineName:{value:'A'},pipelineDescription:{value:''},inferenceEngine:{value:'pass'},inferenceEnabled:{checked:false},frameSourceType:{value:'webcam'},selectedModel:{value:''},inferenceDevice:{value:'cpu'},destinationType:{value:''},submitButton:{disabled:false},resetButton:{disabled:false}};
++ const controls={pipelineForm:{dataset:{},addEventListener:(e,f)=>handler=f},processingPurpose:{value:'legacy'},processingMappings:{value:''},pipelineName:{value:'A'},pipelineDescription:{value:''},inferenceEngine:{value:'pass'},inferenceEnabled:{checked:false},frameSourceType:{value:'webcam'},selectedModel:{value:''},inferenceDevice:{value:'cpu'},destinationType:{value:''},submitButton:{disabled:false},resetButton:{disabled:false}};
+  const ctx=vm.createContext({document:{getElementById:id=>controls[id],querySelectorAll:()=>[controls.submitButton,controls.resetButton]},pipelineSavePending:false,pipelineLoadPending:false,pipelineLoadFailed:false,currentDestinations:[{type:'null',config:{}}],editingDestinationId:null,editingPipelineId:'A',getFrameSourceConfig:()=>({source:0}),collectFrameSourceConfigFromSchema:()=>({isValid:true,missingFields:[]}),escapeBuilderText:String,showAlert:(...a)=>alerts.push(a),refreshPipelines:async()=>{},resetForm:()=>{},fetch:(url,opts)=>{sent.push({url,...opts});return new Promise(r=>resolve=r)}});
++ vm.runInContext(fn('collectProcessingSettings'),ctx);
+  const a=source.indexOf("document.getElementById('pipelineForm').addEventListener('submit'");vm.runInContext(source.slice(a,source.indexOf('\n});',a)+4),ctx);
+  return {ctx,controls,sent,alerts,submit:()=>handler({preventDefault(){}}),finish:ok=>resolve({ok,json:async()=>({pipeline_id:'A',error:'DB unavailable'})})};
+ }
+@@ -22,7 +23,7 @@
+ });
+ test('failed cleanup retains test id; retry deletes it',async()=>{
+  let ok=false;const alerts=[];
+- const ctx=vm.createContext({activeTestSourceId:'temporary',document:{getElementById:()=>null},bootstrap:{Modal:{getInstance:()=>null}},showAlert:(...a)=>alerts.push(a),fetch:async()=>({ok,status:ok?200:500})});
++ const ctx=vm.createContext({activeTestSourceId:'temporary',LivePreview:{stop(){}},document:{getElementById:()=>null},bootstrap:{Modal:{getInstance:()=>null}},showAlert:(...a)=>alerts.push(a),fetch:async()=>({ok,status:ok?200:500})});
+  vm.runInContext(fn('cleanupTestPipeline')+fn('stopTestSource'),ctx);await ctx.stopTestSource();assert.equal(ctx.activeTestSourceId,'temporary');assert.equal(alerts.length,1);ok=true;await ctx.stopTestSource();assert.equal(ctx.activeTestSourceId,null);
+ });
+ test('pipeline names are text, not injected markup',()=>{
+--- /dev/null
++++ b/tests/processing_builder.test.mjs
+@@ -0,0 +1,11 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import vm from 'node:vm';
++const html=fs.readFileSync('InferenceNode/templates/pipeline_builder.html','utf8');
++const start=html.indexOf('function collectProcessingSettings(');
++const fn=html.slice(start,html.indexOf('\n}\n',start)+3);
++function collect(purpose,text){const c=vm.createContext({document:{getElementById:id=>({value:id==='processingPurpose'?purpose:text})}});vm.runInContext(fn,c);return JSON.parse(JSON.stringify(vm.runInContext('collectProcessingSettings()',c)));}
++test('custom labels serialize independently of camera name',()=>{assert.deepEqual(collect('plates','Number Plate=license_plate'),{purpose:'plates',class_mapping:{'number plate':'license_plate'}});});
++test('duplicate, empty and incompatible mappings rejected',()=>{for(const text of ['', 'car=person', 'plate=license_plate\nPlate=license_plate'])assert.throws(()=>collect('plates',text));});
++test('legacy retains empty mappings',()=>assert.deepEqual(collect('legacy',''),{purpose:'legacy',class_mapping:{}}));

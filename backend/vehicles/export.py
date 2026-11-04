@@ -36,3 +36,13 @@ def workbook(sheets):
         archive.writestr('xl/_rels/workbook.xml.rels', rels + '</Relationships>')
         archive.writestr('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
     return out.getvalue()
+
+
+def crossing_direction(ocr_result):
+    """Use the direction recorded at capture; never infer historical movement."""
+    if not isinstance(ocr_result, dict):
+        return None
+    source = ocr_result.get('source_detection')
+    crossing = source.get('crossing') if isinstance(source, dict) else None
+    direction = crossing.get('direction') if isinstance(crossing, dict) else None
+    return direction if direction in ('entering', 'leaving') else None

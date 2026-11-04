@@ -12,7 +12,7 @@ import httpx
 from PIL import Image, ImageOps
 from config import settings
 
-VEHICLE_CLASSES = frozenset({'car', 'truck', 'bus', 'motorcycle'})
+VEHICLE_CLASSES = frozenset({'car', 'truck', 'bus', 'motorcycle', 'vehicle'})
 EMBEDDING_VERSION = 'yolov8n-layer21-256-v1'
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -94,6 +94,10 @@ async def vision_request(operation, payload, profile='en'):
             headers={'Authorization': 'Bearer ' + worker_token(), 'Content-Type': 'image/jpeg'})
         result.raise_for_status()
         data = result.json()
+    if operation == 'plate':
+        if data.get('embedding') is not None or data.get('embedding_version') is not None or not isinstance(data.get('plates'), list):
+            raise ValueError('Invalid direct plate response.')
+        return data
     vector = data.get('embedding')
     if not isinstance(vector, list) or len(vector) != 256 or not all(math.isfinite(float(x)) for x in vector):
         raise ValueError('Vehicle worker returned an invalid image descriptor.')
@@ -108,3 +112,26 @@ def jpeg_bytes(image, max_side=1280):
     output = BytesIO()
     copy.save(output, 'JPEG', quality=95)
     return output.getvalue()
+
+
+async def paddle_plate_request(payload):
+    """LPR-only raw-reading pilot; caller enforces pipeline and detection type."""
+    import base64
+    url = os.environ['PADDLE_LPR_OCR_URL'].rstrip('/')
+    async with httpx.AsyncClient(timeout=httpx.Timeout(45, connect=3), trust_env=False) as client:
+        response = await client.post(url + '/recognize', params={'profile': 'en'}, content=payload,
+            headers={'Authorization': 'Bearer ' + worker_token(), 'Content-Type': 'image/jpeg'})
+        response.raise_for_status()
+        ocr = response.json()
+    if ocr.get('mode') != 'dual_raw' or set(ocr.get('readers', {})) != {'ar', 'en'}:
+        raise ValueError('Invalid dual OCR response')
+    for reader in ocr['readers'].values():
+        if not isinstance(reader.get('lines'), list) or len(reader['lines']) > 12:
+            raise ValueError('Invalid OCR lines')
+        for line in reader['lines']:
+            if not isinstance(line.get('text'), str) or not math.isfinite(float(line.get('score', 0))):
+                raise ValueError('Invalid OCR reading')
+    image = image_from_bytes(payload)
+    return {'embedding': None, 'embedding_version': None, 'inference_ms': ocr.get('inference_ms'),
+            'plates': [{'bbox': [0, 0, image.width, image.height],
+                        'crop_b64': base64.b64encode(payload).decode(), 'ocr': ocr}]}

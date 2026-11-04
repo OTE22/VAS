@@ -18,7 +18,7 @@ These filters combine; for example, choose IT-DIRECT-CAM-1 and **Unreadable — 
 | Unreadable — no plate text | No non-empty plate text is stored; queued or failed processing can also appear |
 | Review status | Operator review state, independent of whether OCR produced text |
 | Processing | Queued, processing, needs retry, or complete |
-| Vehicle type | Car, truck, bus, or motorcycle |
+| Vehicle type | Car, truck, bus, motorcycle, unspecified vehicle, or plate sighting |
 | From / To | Inclusive capture-time interval, entered in the browser's local timezone |
 
 Open **Date range & more filters** for the time interval, review status, vehicle type,
@@ -128,11 +128,11 @@ IT-DIRECT-CAM-1 → existing VMS YOLOv8n / tracked event publisher
        → stored plate crops + raw text / scores → operator review
 ```
 
-Only pipeline `4c79dc55-8ef0-4cbe-bbd6-dcd01d4d755b` is permitted to enable vehicle processing. Other cameras remain disabled. The pilot starts with English OCR and country `LB`; select Arabic or Latin in **Camera & processing** when appropriate. Profiles are explicit, not automatic language detection. Multiline/mixed-script plate interpretation requires operator review.
+Any registered pipeline can be explicitly enabled in **Camera & processing**. Newly discovered pipelines start disabled. Select accepted event types (vehicles, plates, or both), OCR language and country per pipeline. The original pilot uses English OCR and country `LB`; select Arabic or Latin when appropriate. Profiles are explicit, not automatic language detection. Multiline/mixed-script plate interpretation requires operator review.
 
 VMS keeps its existing multiclass camera model and webhook, including original frame imagery. Its uploaded LPR artifact is copied into the private vehicle worker, with its hash recorded in `docker/vehicle-vision/models-manifest.json`. This permits face and vehicle processing from the same camera without replacing its face/person pipeline. No VMS camera configuration change is required.
 
-The five additive tables are `known_vehicles`, `vehicle_pipelines`, `vehicle_sightings`, `vehicle_person_links`, and `vehicle_audit`; migration head is `a027b001cars`. Existing face tables are unchanged. Person links preserve a name/ID snapshot if the corresponding identity is later deleted. Images are stored as separately named JPEGs under the existing backed-up storage volume's `vehicles/` directory. Scene images preserve the captured visual content; they are JPEG re-encodes, not byte-for-byte source archives. OCR failure does not delete a sighting or its images.
+The five additive tables are `known_vehicles`, `vehicle_pipelines`, `vehicle_sightings`, `vehicle_person_links`, and `vehicle_audit`; current migration head is `a030b001plate` (adds the per-pipeline processing purpose). Existing face tables are unchanged. Person links preserve a name/ID snapshot if the corresponding identity is later deleted. Images are stored as separately named JPEGs under the existing backed-up storage volume's `vehicles/` directory. Scene images preserve the captured visual content; they are JPEG re-encodes, not byte-for-byte source archives. OCR failure does not delete a sighting or its images.
 
 Vehicle events require a stable event ID and are committed before HTTP acceptance. Retries deduplicate by pipeline/event/detection. Processing uses database leases, five attempts, and bounded retry delays; failed items expose a retry action. GPU inference runs outside the face queue. A worker outage preserves evidence and pending/failed jobs.
 
@@ -144,7 +144,7 @@ Worker services are in `docker/docker-compose.plate-ocr.yml`, project `vas_plate
 
 Production uses the existing production/GPU/allocation files plus `docker/docker-compose.vehicles.yml`. `VEHICLE_PILOT_ENABLED=1` in the protected production environment tells `deploy.sh` to retain this overlay during later deployments. `MIGRATIONS_EXPECTED_HEAD` must match the deployed migration head. Worker deployment remains a separate Compose project and must be started first.
 
-The incremental image tag is `vas-vehicles:20261027` and was rebuilt for the 30 October UI/export changes; the tag date alone does not identify its contents. Record the image digest when deploying. A fresh build uses the ordinary GPU Dockerfile with the current sources. The pre-change API image is tagged `face_detector_prod-face_recognition:before-vehicles-20261027`. A database dump and original production environment were saved privately in `backups/vehicles-20261027/` before migration. Do not downgrade/drop the new tables to disable the feature: that would remove retained vehicle evidence. Disable the pilot in the dashboard instead. Existing queued jobs may finish; the face workflow remains active.
+The current deployment image is `vas-vehicles:dynamic-20261030`. Retain the dynamic deployment overlays described in `testing/dynamic-pipelines/DEPLOYMENT.md` on subsequent deployments; the base Compose files still contain older image defaults. Record the image digest when deploying. A fresh build uses the ordinary GPU Dockerfile with the current sources. The pre-change API image is tagged `face_detector_prod-face_recognition:before-vehicles-20261027`. A database dump and original production environment were saved privately in `backups/vehicles-20261027/` before migration. Do not downgrade/drop the new tables to disable the feature: that would remove retained vehicle evidence. Disable the pilot in the dashboard instead. Existing queued jobs may finish; the face workflow remains active.
 
 ## Validation — 30 October 2026
 
@@ -173,3 +173,75 @@ operational accuracy and capacity. The initial rollout's stale-preview warning
 is no longer a statement of current camera status.
 
 Test entry points: `tests/vehicle_workflow_integration.py` (disposable `vehicle_tests` only), `tests/vehicle_gpu_smoke.py` (opt-in real private GPU workers, disposable DB and DejaVu font), and `docker/plate-ocr/test_worker.py` / `smoke_test.py`. Never point the test database setup at production.
+
+### OCR candidate parser (30 October deployment)
+
+`backend/vehicles/plate_parser.py` adds conservative candidate extraction for
+country `LB`: one Latin letter followed by 3–7 digits, based on observed samples.
+This is not comprehensive Lebanese plate validation. It normalizes case,
+Arabic decimal digits, whitespace and hyphens; it can join adjacent prefix and
+number lines. It does not guess ambiguous characters such as O/0. Conflicting
+candidates and unsupported formats leave the automatic plate field empty and
+keep the sighting in Needs review; only empty OCR marks it unreadable. Raw OCR lines and original crops remain
+available for manual review. Other countries retain the previous text handling.
+Operator-reviewed plate fields are not overwritten. A matching format never
+confirms a plate or establishes recognition accuracy. Padding is not enabled by
+this change.
+
+Validation: `python3 tests/test_vehicle_plate_parser.py` covers extraction and
+pending-state updates. Offline replay on 553 saved OCR outputs produced 46
+format-matching candidates and 507 without a supported candidate. These include
+repeated preprocessing variants and controls, not 553 independent vehicles;
+some accepted readings are incorrect. No live database migration, historical
+reprocessing, model change or deployment was performed for this validation.
+
+Combined policy replay: `scripts/benchmark_plate_policy.py` evaluates original
+OCR first, then pad16 only if no supported candidate exists. On 47 saved camera
+crops it returned four candidates (original-only parsing: zero); one of three
+operator-reference crops matched exactly. Both positive controls stayed readable
+and the blank control stayed empty. Another 52 detector crops produced eight
+candidates versus three original-only. These are candidate counts, not accuracy.
+A wrong original reading that matches the pattern prevents fallback; a regression
+test documents this limitation. This policy has not been integrated into the live
+OCR worker. No multi-frame tracking or new camera captures were tested.
+
+### Arabic plates and pipeline setup
+
+For Arabic plates, select **OCR language → ar** per enabled pipeline under
+**Camera & processing**, then save. Existing face/person pipelines do not need
+plate configuration. Vehicle and plate settings are saved once and persist across
+normal restarts. The `LB` parser currently requires a Latin prefix plus digits:
+Arabic digits are normalized, but Arabic-letter readings remain raw OCR for
+review without an automatic plate suggestion. Arabic format support and labeled
+real-camera validation are still required; OCR confidence is not confirmation.
+
+For exact **Pipeline Builder → Edit → Processing purpose** steps and the current
+LPR mapping, see [dynamic pipeline operator instructions](dynamic-pipelines-testing.md).
+
+### Dynamic pipeline workflow
+
+The 30 October rollout removes the single-camera restriction in favor of explicit
+per-pipeline enablement. Direct plate events use the worker `/plate` OCR route
+without redundant detection or a vehicle appearance descriptor. See
+[dynamic-pipelines-testing.md](dynamic-pipelines-testing.md) for configuration,
+test results and limitations. Padding remains offline-only. Live-camera validation
+requires the operator to configure and restart the pipelines after deployment.
+
+### Six-digit numeric format — prepared, not deployed
+
+The user supplied the Lebanese Armed Forces example `١٢٣٤٥٦` (`123456`).
+Parser version 2 now also accepts a complete six-digit numeric OCR line for `LB`,
+normalizing Arabic-Indic/extended Arabic-Indic digits for searching and preserving
+the original OCR text. Leading zeros are retained. This is a candidate rule for
+the supplied format, not a comprehensive military plate specification or proof
+of affiliation. Other numeric lengths and Arabic-letter formats are not added.
+
+Separate numeric lines are not concatenated, date/time punctuation is rejected,
+and adjacent Latin-prefix/number lines still produce a single prefixed candidate.
+Conflicting candidates remain unresolved. Suggestions remain pending; confirmed,
+rejected and unreadable operator decisions are never overwritten. No model was
+changed, no historical sightings reprocessed, and no services restarted.
+
+Validation: all 20 parser/policy tests pass. This verifies text parsing only;
+the supplied image has not been OCR-benchmarked and image-reading accuracy is
+not established. The production parser remains version 1 until deployment.

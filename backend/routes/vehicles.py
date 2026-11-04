@@ -1,5 +1,6 @@
 """Admin vehicle investigation workspace. Every decision is explicit and audited."""
 import asyncio
+import os
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
@@ -19,7 +20,7 @@ from db_models import (KnownVehicle, VehicleSighting, VehiclePipeline, VehiclePe
 from backend.auth.auth_service import require_admin
 from backend.vehicles.common import (plate_key, image_from_bytes, save_image, image_path,
                                      jpeg_bytes, vision_request, MAX_IMAGE_BYTES, EMBEDDING_VERSION)
-from backend.vehicles.export import workbook
+from backend.vehicles.export import workbook, crossing_direction
 
 
 def csrf(request: Request):
@@ -55,6 +56,15 @@ def sighting_json(s, name=None, similarity=None):
                   known_vehicle_name=name, image_url=f'/api/vehicles/sightings/{s.id}/image/vehicle',
                   scene_url=f'/api/vehicles/sightings/{s.id}/image/scene',
                   plate_url=f'/api/vehicles/sightings/{s.id}/image/plate' if s.plate_path else None)
+    # Older sightings have no crossing metadata; do not infer their direction.
+    raw = s.ocr_result if isinstance(s.ocr_result, dict) else {}
+    source = raw.get('source_detection', {})
+    crossing = source.get('crossing', {}) if isinstance(source, dict) else {}
+    if not isinstance(crossing, dict):
+        crossing = {}
+    result['crossing_direction'] = crossing_direction(s.ocr_result)
+    result['crossing_motion'] = crossing.get('motion') if crossing.get('motion') in ('up', 'down') else None
+    result['crossing_basis'] = crossing.get('basis') if crossing.get('basis') in ('plate', 'vehicle') else None
     if similarity is not None:
         result['visual_similarity'] = round(float(similarity), 4)
         result['match_type'] = 'possible_visual_match'
@@ -229,7 +239,7 @@ def query_filters(start: datetime | None = None, end: datetime | None = None,
                   review: Literal['pending','confirmed','rejected','unreadable'] | None = None,
                   processing: Literal['pending','processing','done','failed'] | None = None,
                   readability: Literal['readable','unreadable'] | None = None,
-                  vehicle_type: Literal['car','truck','bus','motorcycle'] | None = None,
+                  vehicle_type: Literal['car','truck','bus','motorcycle','vehicle','license_plate'] | None = None,
                   ids: list[UUID] | None = Query(None, max_length=200)):
     filters = []
     if ids is not None:
@@ -286,6 +296,9 @@ async def sighting_detail(identity: UUID, db: AsyncSession = Depends(get_db)):
                                .order_by(VehicleAudit.created_at.desc()).limit(50))).all()
     raw = row.ocr_result or {}
     return sighting_json(row) | {'plate_candidates': [{'lines': p.get('ocr',{}).get('lines',[]),
+            'ocr_readers': p.get('ocr', {}).get('readers', {}),
+            'ocr_reading_status': p.get('ocr', {}).get('reading_status'),
+            'parsing': p.get('parsing', {}), 'ocr_model': p.get('ocr', {}).get('model'),
             'detection_score': p.get('detection_score'), 'image_url': f'/api/vehicles/sightings/{identity}/image/plate?candidate={i}'}
             for i,p in enumerate(raw.get('plates',[]))], 'reference_candidates': candidates,
             'history': [{'action': h.action, 'created_at': utc(h.created_at), 'details': h.details} for h in history]}
@@ -396,16 +409,17 @@ async def search_image(photo: UploadFile = File(...), profile: Literal['ar','en'
 EXPORT_COLUMNS = {
     'camera': 'Camera', 'captured_at': 'Capture time', 'plate': 'License plate',
     'country': 'Country', 'vehicle_type': 'Vehicle type', 'known_car': 'Known Car',
+    'direction': 'Direction',
 }
 
 
 @router.get('/export.xlsx')
 async def export_report(request: Request, filters=Depends(query_filters),
-                        columns: list[str] | None = Query(None, max_length=6),
+                        columns: list[str] | None = Query(None, max_length=7),
                         report_timezone: str = Query('UTC', max_length=100),
                         require_plate_crop: bool = True,
                         db: AsyncSession = Depends(get_db), user=Depends(admin)):
-    selected = columns if columns is not None else ['camera', 'captured_at', 'plate']
+    selected = columns if columns is not None else ['camera', 'captured_at', 'plate', 'direction']
     if not selected or len(set(selected)) != len(selected) or any(c not in EXPORT_COLUMNS for c in selected):
         raise HTTPException(422, 'Choose one or more distinct supported report columns.')
     try:
@@ -432,12 +446,15 @@ async def export_report(request: Request, filters=Depends(query_filters),
         values = {'camera': camera_name or sighting.pipeline_id,
                   'captured_at': sighting.captured_at.replace(tzinfo=timezone.utc).astimezone(zone).isoformat(sep=' ', timespec='seconds'),
                   'plate': sighting.plate, 'country': sighting.country,
-                  'vehicle_type': sighting.vehicle_type, 'known_car': known_name}
+                  'vehicle_type': sighting.vehicle_type, 'known_car': known_name,
+                  'direction': {'entering': 'Entering', 'leaving': 'Leaving'}.get(
+                      crossing_direction(sighting.ocr_result), 'Not recorded')}
         data.append([values[c] for c in selected])
     criteria = [['Field', 'Value'], ['Generated at (UTC)', utc(datetime.utcnow())],
                 ['Exported rows', len(rows)], ['Included sightings', 'Operator confirmed with a non-empty plate'],
                 ['Stored plate crop required', str(require_plate_crop)], ['Report timezone', report_timezone],
                 ['Columns', ', '.join(selected)],
+                ['Direction meaning', 'Recorded line crossing using the camera configuration at capture. Not recorded means no valid crossing direction was saved.'],
                 ['Quality meaning', 'Operator-reviewed plate readings. A stored crop is not an automatic sharpness guarantee.']]
     criteria += [[k, v] for k, v in request.query_params.multi_items()
                  if k not in ('columns', 'ids', 'report_timezone', 'require_plate_crop')]
@@ -465,21 +482,21 @@ async def pipelines(db: AsyncSession = Depends(get_db)):
         except Exception:
             worker_status = 'unavailable'
     return {'worker_status':worker_status,'items':[{'pipeline_id':p.pipeline_id,'name':p.location_name or p.pipeline_id,
-                    'pilot':p.pipeline_id == settings.VEHICLE_PILOT_PIPELINE_ID,
+                    'processing_purpose':v.processing_purpose if v else 'vehicles',
+                    'dual_ocr_pilot':bool(p.pipeline_id == os.environ.get('PADDLE_LPR_PIPELINE_ID') and os.environ.get('PADDLE_LPR_OCR_URL')),
                     'enabled':bool(v and v.enabled),'ocr_profile':v.ocr_profile if v else 'en','country':v.country if v else 'LB'} for p,v in rows],
             'processing_enabled':settings.VEHICLE_PROCESSING_ENABLED}
 
 
 class PipelineWrite(BaseModel):
     enabled: bool
+    processing_purpose: Literal['vehicles','plates','both'] = 'vehicles'
     ocr_profile: Literal['ar','en','latin'] = 'en'
     country: str = Field(default='LB', pattern=r'^[A-Za-z]{2,8}$')
 
 
 @router.put('/pipelines/{pipeline_id}')
 async def configure_pipeline(pipeline_id: str, body: PipelineWrite, db: AsyncSession = Depends(get_db), user=Depends(admin)):
-    if pipeline_id != settings.VEHICLE_PILOT_PIPELINE_ID:
-        raise HTTPException(422, 'This deployment is limited to the IT-DIRECT-CAM-1 pilot.')
     if not await db.scalar(select(Pipeline.id).where(Pipeline.pipeline_id == pipeline_id)):
         raise HTTPException(404, 'Pipeline not found.')
     row = await db.get(VehiclePipeline,pipeline_id)
@@ -487,6 +504,7 @@ async def configure_pipeline(pipeline_id: str, body: PipelineWrite, db: AsyncSes
         row = VehiclePipeline(pipeline_id=pipeline_id)
         db.add(row)
     row.enabled,row.ocr_profile,row.country = body.enabled,body.ocr_profile,body.country.upper()
+    row.processing_purpose = body.processing_purpose
     row.updated_at = datetime.utcnow()
     audit(db,user,'pipeline',pipeline_id,'vehicle_settings',body.model_dump())
     return {'status':'saved'}

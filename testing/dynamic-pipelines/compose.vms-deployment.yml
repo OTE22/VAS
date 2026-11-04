@@ -1,0 +1,6 @@
+# Apply after the existing VMS production/GPU/scale overlays.
+services:
+  vms:
+    image: armyeye-vms:dynamic-20261030
+  vms_worker2:
+    image: armyeye-vms:dynamic-20261030

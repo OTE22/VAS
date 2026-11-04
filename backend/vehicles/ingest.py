@@ -9,10 +9,13 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from fastapi import HTTPException
 from db_connection import db_manager
-from db_models import VehiclePipeline, VehicleSighting
+from db_models import VehiclePipeline, VehicleSighting, Pipeline
 from backend.core.event_time import observation_time
 from utils.helpers import extract_images_from_payload
 from .common import VEHICLE_CLASSES, image_from_bytes, bounded_bbox, save_image
+
+
+EVENT_CLASSES = VEHICLE_CLASSES | {'license_plate'}
 
 
 def predictions(payload):
@@ -20,16 +23,17 @@ def predictions(payload):
 
 
 def vehicle_event(payload):
-    return any(isinstance(p, dict) and str(p.get('class_name', '')).lower() in VEHICLE_CLASSES
+    return any(isinstance(p, dict) and str(p.get('class_name', '')).lower() in EVENT_CLASSES
                for p in predictions(payload))
 
 
 def only_vehicles(payload):
     values = predictions(payload)
-    return bool(values) and all(isinstance(p, dict) and str(p.get('class_name', '')).lower() in VEHICLE_CLASSES for p in values)
+    return bool(values) and all(isinstance(p, dict) and str(p.get('class_name', '')).lower() in EVENT_CLASSES for p in values)
 
 
-def _prepare(payload, profile, country, captured_at):
+def _prepare(payload, profile, country, captured_at, purpose="vehicles"):
+    accepted_classes = EVENT_CLASSES if purpose == "both" else ({"license_plate"} if purpose == "plates" else VEHICLE_CLASSES)
     images = extract_images_from_payload(payload)
     if not images or len(images) > 16:
         raise ValueError('Vehicle events require between 1 and 16 original images.')
@@ -39,10 +43,14 @@ def _prepare(payload, profile, country, captured_at):
     candidates = predictions(payload)
     if not isinstance(candidates, list) or len(candidates) > 100 or not all(isinstance(d, dict) for d in candidates):
         raise ValueError('Too many vehicle detections in one event.')
+    if payload.get('schema_version', 1) != 1:
+        raise ValueError('Unsupported event schema version.')
+    if any(str(d.get('class_name', '')).lower() in EVENT_CLASSES - accepted_classes for d in candidates):
+        raise ValueError('Event type does not match this pipeline processing purpose.')
     decoded = {}
     rows = []
     for i, det in enumerate(candidates):
-        if str(det.get('class_name', '')).lower() not in VEHICLE_CLASSES:
+        if str(det.get('class_name', '')).lower() not in EVENT_CLASSES:
             continue
         index = det.get('image_index', det.get('frame_index', 0))
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(images):
@@ -66,6 +74,7 @@ def _prepare(payload, profile, country, captured_at):
                          captured_at=captured_at, vehicle_type=str(det['class_name']).lower(),
                          track_id=str(det['track_id'])[:128] if det.get('track_id') is not None else None,
                          bbox=list(box), detection_score=score, scene_path=scene,
+                         ocr_result={'source_detection': dict(det), 'schema_version': payload.get('schema_version', 1)},
                          vehicle_path=save_image(crop, 'sightings'), country=country,
                          ocr_profile=profile, next_attempt_at=datetime.utcnow()))
     return rows
@@ -73,6 +82,10 @@ def _prepare(payload, profile, country, captured_at):
 
 async def accept_vehicle_event(pipeline_id, payload):
     async with db_manager.get_session() as db:
+        # Authenticated webhook discovers a camera; acceptance still defaults off.
+        name = str(payload.get('pipeline_name') or payload.get('location_name') or pipeline_id)[:255]
+        await db.execute(insert(Pipeline).values(pipeline_id=pipeline_id, location_name=name,
+            total_detections=0, is_active=1).on_conflict_do_nothing(index_elements=['pipeline_id']))
         config = await db.get(VehiclePipeline, pipeline_id)
         if config is None or not config.enabled:
             return {'status': 'vehicle_disabled', 'queued': 0}
@@ -87,7 +100,7 @@ async def accept_vehicle_event(pipeline_id, payload):
                 return {'status': 'duplicate', 'queued': 0}
         try:
             captured, _ = observation_time(payload.get('captured_at'), datetime.utcnow())
-            rows = await asyncio.to_thread(_prepare, payload, config.ocr_profile, config.country, captured)
+            rows = await asyncio.to_thread(_prepare, payload, config.ocr_profile, config.country, captured, config.processing_purpose)
         except (ValueError, TypeError) as exc:
             raise HTTPException(422, 'Invalid vehicle event: ' + str(exc)) from exc
         except OSError as exc:

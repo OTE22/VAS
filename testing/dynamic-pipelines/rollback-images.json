@@ -1,0 +1,26 @@
+{
+  "face_detector_prod-face_recognition-1": {
+    "image_id": "sha256:da6be3fc253f9373e0367466f652224060f29478f02a78de9f9572eb8d82ace9",
+    "rollback_tag": "vas-vehicles:before-dynamic-20261030",
+    "started_at": "2026-10-30T06:00:48.089205287Z",
+    "health": "healthy"
+  },
+  "vas_plate_ocr-vehicle-vision-1": {
+    "image_id": "sha256:be6d3d1f8d19379306d01cd182df6060f04fd7d38349c3a6e9e9c87b0c6b6324",
+    "rollback_tag": "vas-vehicle-vision:before-dynamic-20261030",
+    "started_at": "2026-10-27T12:02:15.86655539Z",
+    "health": "healthy"
+  },
+  "VMS": {
+    "image_id": "sha256:e6a9cc817faa814440bf1959d34ee5f30fe0532994608a6e44cbac74abc97012",
+    "rollback_tag": "armyeye-vms:before-dynamic-20261030",
+    "started_at": "2026-10-20T05:30:57.470578591Z",
+    "health": "healthy"
+  },
+  "VMS-worker2": {
+    "image_id": "sha256:e6a9cc817faa814440bf1959d34ee5f30fe0532994608a6e44cbac74abc97012",
+    "rollback_tag": "armyeye-vms:worker2-before-dynamic-20261030",
+    "started_at": "2026-10-19T08:56:57.052240109Z",
+    "health": "healthy"
+  }
+}

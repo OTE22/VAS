@@ -1,0 +1,34 @@
+{
+  "status": "deployed_awaiting_operator_pipeline_restart",
+  "vms_python_tests_passed": 120,
+  "vms_builder_tests_passed": 28,
+  "parser_tests_passed": 16,
+  "vas_postgresql_integration": "passed",
+  "vms_lpr_gpu_load_and_inference": "passed",
+  "worker_auth_validation_busy_outage": "passed",
+  "real_direct_plate_ocr": [
+    {
+      "expected": "G576062",
+      "actual": "G576062"
+    },
+    {
+      "expected": "B123456",
+      "actual": "B123456"
+    },
+    {
+      "expected": "",
+      "actual": ""
+    }
+  ],
+  "production_services_restarted": true,
+  "production_database_migrated": true,
+  "live_camera_accuracy_validated": false,
+  "limitations": [
+    "No live webhook-test button; mapping check is configuration only",
+    "No padding or temporal voting enabled",
+    "Live capacity and field accuracy require a staged pilot"
+  ],
+  "production_migration_revision": "a030b001plate",
+  "production_health_checks": "passed",
+  "live_camera_delivery_validated": false
+}

@@ -1,0 +1,110 @@
+[
+  {
+    "name": "ImageIO",
+    "version": "2.38.1"
+  },
+  {
+    "name": "annotated-doc",
+    "version": "0.0.5"
+  },
+  {
+    "name": "annotated-types",
+    "version": "0.8.0"
+  },
+  {
+    "name": "anyio",
+    "version": "4.15.1"
+  },
+  {
+    "name": "click",
+    "version": "8.5.0"
+  },
+  {
+    "name": "easyocr",
+    "version": "1.7.2"
+  },
+  {
+    "name": "fastapi",
+    "version": "0.121.3"
+  },
+  {
+    "name": "h11",
+    "version": "0.16.0"
+  },
+  {
+    "name": "idna",
+    "version": "3.20"
+  },
+  {
+    "name": "lazy-loader",
+    "version": "0.6"
+  },
+  {
+    "name": "networkx",
+    "version": "3.6.1"
+  },
+  {
+    "name": "ninja",
+    "version": "1.13.2"
+  },
+  {
+    "name": "numpy",
+    "version": "2.4.6"
+  },
+  {
+    "name": "packaging",
+    "version": "26.3"
+  },
+  {
+    "name": "pillow",
+    "version": "13.0.0"
+  },
+  {
+    "name": "pyclipper",
+    "version": "1.4.0"
+  },
+  {
+    "name": "pydantic",
+    "version": "2.14.2"
+  },
+  {
+    "name": "pydantic_core",
+    "version": "2.50.2"
+  },
+  {
+    "name": "python-bidi",
+    "version": "0.6.12"
+  },
+  {
+    "name": "scikit-image",
+    "version": "0.26.0"
+  },
+  {
+    "name": "scipy",
+    "version": "1.17.1"
+  },
+  {
+    "name": "shapely",
+    "version": "2.2.0"
+  },
+  {
+    "name": "starlette",
+    "version": "0.50.0"
+  },
+  {
+    "name": "tifffile",
+    "version": "2026.3.3"
+  },
+  {
+    "name": "typing-inspection",
+    "version": "0.4.4"
+  },
+  {
+    "name": "typing_extensions",
+    "version": "4.16.0"
+  },
+  {
+    "name": "uvicorn",
+    "version": "0.38.0"
+  }
+]

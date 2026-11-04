@@ -1,0 +1,5 @@
+FROM vas-vehicles:dynamic-20261030
+COPY --chown=1000:1000 backend/vehicles/plate_parser.py /app/backend/vehicles/plate_parser.py
+COPY --chown=1000:1000 backend/routes/vehicles.py /app/backend/routes/vehicles.py
+COPY --chown=1000:1000 frontend/admin/vehicles.html /app/frontend/admin/vehicles.html
+COPY --chown=1000:1000 frontend/js/admin-vehicles.js /app/frontend/js/admin-vehicles.js
