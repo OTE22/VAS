@@ -90,6 +90,7 @@ async def _process_queued_item(item: dict, worker_id: int):
             observed_at=datetime.fromisoformat(item['observed_at']) if item.get('observed_at') else
                         datetime.utcfromtimestamp(item['timestamp']) if item.get('timestamp') else None,
             timestamp_source=item.get('timestamp_source', 'server_received'),
+            source_event_id=item.get('source_event_id'),
         )
     except BaseException:
         if feedback['status'] not in ('saved', 'quality_rejected'):

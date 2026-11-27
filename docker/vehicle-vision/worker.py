@@ -102,7 +102,7 @@ def analyze():
             # invent a vehicle appearance descriptor from a plate-only crop.
             image.thumbnail((1280, 720))
             data = encode(image)
-            req = urllib.request.Request(os.environ['PLATE_OCR_URL'].rstrip('/') + '/recognize?profile=' + profile,
+            req = urllib.request.Request(os.environ['PLATE_OCR_URL'].rstrip('/') + '/recognize',
                 data=data, headers={'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'image/jpeg'})
             with urllib.request.urlopen(req, timeout=35) as response:
                 ocr = json.load(response)
@@ -120,7 +120,7 @@ def analyze():
                 crop = image.crop((x1, y1, x2, y2))
                 crop.thumbnail((1280, 720))
                 data = encode(crop)
-                req = urllib.request.Request(os.environ['PLATE_OCR_URL'].rstrip('/') + '/recognize?profile=' + profile,
+                req = urllib.request.Request(os.environ['PLATE_OCR_URL'].rstrip('/') + '/recognize',
                     data=data, headers={'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'image/jpeg'})
                 with urllib.request.urlopen(req, timeout=35) as response:
                     ocr = json.load(response)

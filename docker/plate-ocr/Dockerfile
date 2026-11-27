@@ -26,9 +26,9 @@ RUN --mount=type=bind,source=wheels,target=/wheels \
     && python -m pip install --no-cache-dir /wheels/paddlepaddle_gpu-3.3.1-cp311-cp311-linux_x86_64.whl
 
 WORKDIR /opt/plate-ocr
-COPY *.py ./
-COPY fixtures/ ./fixtures/
-COPY wheels/models/ ./models/
+COPY worker.py verify_bundle.py ./
+COPY wheels/models/PP-OCRv5_mobile_det/ ./models/PP-OCRv5_mobile_det/
+COPY wheels/models/arabic_PP-OCRv5_mobile_rec/ ./models/arabic_PP-OCRv5_mobile_rec/
 COPY models-lock.json ./models-lock.json
 RUN python verify_bundle.py \
     && python -m pip freeze > /opt/plate-ocr/installed-packages.txt \

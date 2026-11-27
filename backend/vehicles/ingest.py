@@ -82,7 +82,7 @@ def _prepare(payload, profile, country, captured_at, purpose="vehicles"):
 
 async def accept_vehicle_event(pipeline_id, payload):
     async with db_manager.get_session() as db:
-        # Authenticated webhook discovers a camera; acceptance still defaults off.
+        # Authenticated webhook discovers a camera. VMS configuration sync controls acceptance; events cannot enable it.
         name = str(payload.get('pipeline_name') or payload.get('location_name') or pipeline_id)[:255]
         await db.execute(insert(Pipeline).values(pipeline_id=pipeline_id, location_name=name,
             total_detections=0, is_active=1).on_conflict_do_nothing(index_elements=['pipeline_id']))
@@ -102,6 +102,11 @@ async def accept_vehicle_event(pipeline_id, payload):
             captured, _ = observation_time(payload.get('captured_at'), datetime.utcnow())
             rows = await asyncio.to_thread(_prepare, payload, config.ocr_profile, config.country, captured, config.processing_purpose)
         except (ValueError, TypeError) as exc:
+            if str(exc) == 'Event type does not match this pipeline processing purpose.':
+                from .vms_sync import metadata
+                managed = (await metadata(db)).get('cameras', {}).get(pipeline_id)
+                if managed:
+                    raise HTTPException(503, 'Waiting for compatible VMS configuration or an event from the current pipeline mode.', headers={'Retry-After':'15'}) from exc
             raise HTTPException(422, 'Invalid vehicle event: ' + str(exc)) from exc
         except OSError as exc:
             raise HTTPException(503, 'Vehicle evidence storage is temporarily unavailable.', headers={'Retry-After':'5'}) from exc

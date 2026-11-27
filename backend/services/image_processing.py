@@ -269,6 +269,7 @@ async def process_image_async(
     observed_at: Optional[datetime] = None,
     timestamp_source: str = 'server_processed',
     feedback: Optional[dict] = None,
+    source_event_id: Optional[str] = None,
 ) -> Optional[dict]:
     """
     OPTIMIZED VERSION with fixes:
@@ -292,6 +293,24 @@ async def process_image_async(
     start_time = time.time()
     captured_at = observed_at or datetime.utcnow()
     capture_id = uuid.uuid4().hex
+    from backend.core.camera_access import ingest_policy, passage_key
+    access_policy = await ingest_policy(pipeline_id)
+    access_observations = []
+    access_source_event = source_event_id or capture_id
+
+    async def access_observe(pred, index, reason, image=None, identity=None, similarity=None, snapshot=None):
+        if not access_policy or (reason == 'unverifiable' and not access_policy['unverifiable']):
+            return None
+        if image is not None and not snapshot:
+            from backend.core.detection_storage import save_camera_crop
+            snapshot = await save_camera_crop(image, pipeline_id=pipeline_id, capture_id=capture_id,
+                face_id=uuid.uuid4().hex, captured_at=captured_at,
+                identity_id=identity.id if identity else None, name=(identity.display_name or 'Unknown') if identity and identity.type == IdentityType.KNOWN else 'Unknown',
+                session_factory=db_manager.get_session, executor=INFERENCE_POOL)
+        observation = {'key':passage_key(pred,access_source_event,index), 'reason':reason,
+            'identity_id':str(identity.id) if identity else None,'similarity':similarity,'snapshot_path':snapshot}
+        access_observations.append(observation)
+        return observation
 
     # EARLY pipeline registration: ensures every row written during this request
     # (identity embeddings/appearances included) references a registered pipeline.
@@ -466,6 +485,7 @@ async def process_image_async(
         bboxes = crop_result["bboxes"]
         if kpss is None or len(kpss) == 0:
             no_face_in_crop += 1
+            await access_observe(pred,pred_idx,'unverifiable',image=crop)
             logger.debug(
                 f"[PROCESS] No face landmarks in crop {pred_idx} "
                 f"(bbox=({x1},{y1})-({x2},{y2}), size={crop_w}x{crop_h}) - "
@@ -480,6 +500,7 @@ async def process_image_async(
             rejected_faces.append(await _retain_rejected_face(
                 crop_result, pipeline_id=pipeline_id, capture_id=capture_id,
                 captured_at=captured_at, bbox=(x1, y1, x2, y2)))
+            await access_observe(pred,pred_idx,'unverifiable',snapshot=rejected_faces[-1].get('face_image_path'))
             continue
         embedding = crop_result["embedding"]
         # Map SCRFD's crop-local box back to the original frame. Recognition
@@ -650,6 +671,10 @@ async def process_image_async(
             logger.error(f"[PROCESS] Identity/face search error: {e}", exc_info=True)
             continue
 
+        access_observation = await access_observe(pred,pred_idx,
+            'known' if identity and identity.type == IdentityType.KNOWN else 'unknown',
+            image=portrait,identity=identity,similarity=float(similarity))
+
         # Optionally skip Unknown faces (make this configurable)
         if settings.SKIP_UNKNOWN_FACES and name == "Unknown":
             report("ignored")
@@ -725,7 +750,7 @@ async def process_image_async(
         face_filename = None
         try:
             from backend.core.detection_storage import save_camera_crop
-            face_filename = await save_camera_crop(
+            face_filename = (access_observation or {}).get('snapshot_path') or await save_camera_crop(
                 portrait, pipeline_id=pipeline_id, capture_id=capture_id,
                 face_id=face_event_id, captured_at=captured_at,
                 identity_id=identity.id if identity else None, name=name,
@@ -886,7 +911,7 @@ async def process_image_async(
     
     # Ensure pipeline exists in database even if no faces detected
     # This allows pipelines to be registered and assigned to users
-    if not detected_faces and not rejected_faces:
+    if not detected_faces and not rejected_faces and not access_observations:
         logger.debug(f"[PROCESS] No new faces detected (all were tracked or no faces found)")
         logger.debug(f"[PROCESS] Summary: {valid_predictions} valid predictions processed, {skipped_predictions} skipped (wrong class)")
         logger.debug(f"[PROCESS] Face Detection Stats: {faces_detected} faces detected, {no_face_in_crop} crops with no face")
@@ -918,7 +943,9 @@ async def process_image_async(
         "pipeline_id": pipeline_id,
         "location_name": display_name,
         "timestamp_source": timestamp_source,
+        "access_observations": access_observations,
         "detection": {
+            **({"uuid": str(uuid.uuid5(uuid.NAMESPACE_URL, pipeline_id + ":" + access_source_event))} if access_observations else {}),
             "pipeline_id": pipeline_id,
             "timestamp": captured_at,
             "image_size_bytes": 0,
@@ -972,7 +999,7 @@ async def process_image_async(
             async with db_manager.get_session() as db:
                 await ensure_pipeline_registered(db, pipeline_id)
                 outcome = await persist_detection(db, detection_data=detection_data)
-            report("saved" if detected_faces else "quality_rejected")
+            report("saved" if detected_faces else "quality_rejected" if rejected_faces else (feedback or {}).get("status", "no_face"))
             logger.info(f"✅ Saved {len(detection_data['faces'])} face evidence rows to DB for pipeline {pipeline_id}")
         except Exception as e:
             outcome = None

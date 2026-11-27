@@ -54,10 +54,11 @@
         const meta = el('div', 'known-card-meta');
         meta.append(el('span', '', `${person.photo_count} photo${person.photo_count === 1 ? '' : 's'}`),
             el('span', '', person.last_seen_at ? 'Seen ' + date(person.last_seen_at) : date(null)));
+        const accessLink=el('a','known-button','Camera permissions');accessLink.href='/admin/camera-access?person='+encodeURIComponent(person.id);
         const button = el('button', 'known-button', 'Manage person'); button.type = 'button';
         button.setAttribute('aria-label', `Manage ${person.display_name}`);
         button.addEventListener('click', () => openPerson(person));
-        body.append(top, id, meta, button); article.append(body); return article;
+        body.append(top, id, meta, button, accessLink); article.append(body); return article;
     }
     async function load() {
         const request = ++state.request;

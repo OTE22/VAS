@@ -61,6 +61,10 @@ class KnownVehicle(Base):
     name = Column(String(160), nullable=False)
     plate = Column(String(64), nullable=False)
     plate_key = Column(String(64), nullable=False)
+    wanted = Column(Boolean, nullable=False, default=False, server_default='false')
+    wanted_since = Column(DateTime)
+    digits_key = Column(String(64), index=True)
+    full_plate_key = Column(String(64), nullable=False)
     country = Column(String(8), nullable=False)
     make = Column(String(80))
     model = Column(String(80))
@@ -72,7 +76,7 @@ class KnownVehicle(Base):
     version = Column(Integer, nullable=False, default=1, server_default='1')
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    __table_args__ = (Index('uq_known_vehicle_plate', 'country', 'plate_key', unique=True,
+    __table_args__ = (Index('uq_known_vehicle_plate_literal', 'country', 'full_plate_key', unique=True,
                            postgresql_where=text('NOT archived')),)
 
 
@@ -127,6 +131,32 @@ class VehicleSighting(Base):
         Index('ix_vehicle_processing', 'processing_state', 'next_attempt_at'),
         CheckConstraint("processing_state IN ('pending','processing','done','failed')", name='ck_vehicle_processing'),
         CheckConstraint("review_state IN ('pending','confirmed','rejected','unreadable')", name='ck_vehicle_review'),
+    )
+
+
+class VehicleMatchAlert(Base):
+    __tablename__ = 'vehicle_match_alerts'
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    sighting_id = Column(UUID(as_uuid=True), ForeignKey('vehicle_sightings.id', ondelete='RESTRICT'), nullable=False)
+    vehicle_id = Column(UUID(as_uuid=True), ForeignKey('known_vehicles.id', ondelete='RESTRICT'), nullable=False)
+    pipeline_id = Column(String(255), nullable=False)
+    event_id = Column(String(128), nullable=False)
+    digits_key = Column(String(64), nullable=False)
+    wanted_plate = Column(String(64), nullable=False)
+    wanted_name = Column(String(160), nullable=False)
+    status = Column(String(24), nullable=False, default='new', server_default='new')
+    note = Column(Text, nullable=False, default='', server_default='')
+    acknowledged_by = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'))
+    acknowledged_at = Column(DateTime)
+    resolved_by = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'))
+    resolved_at = Column(DateTime)
+    version = Column(Integer, nullable=False, default=1, server_default='1')
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    __table_args__ = (
+        UniqueConstraint('pipeline_id', 'event_id', 'vehicle_id', name='uq_vehicle_alert_passage'),
+        CheckConstraint("status IN ('new','acknowledged','confirmed','dismissed','no_match')", name='ck_vehicle_alert_status'),
+        Index('ix_vehicle_alert_status_created', 'status', 'created_at'),
+        Index('ix_vehicle_alert_sighting', 'sighting_id'),
     )
 
 
@@ -2818,4 +2848,60 @@ class MLAuditLog(Base):
         Index('idx_ml_audit_object', 'object_type', 'object_id', 'created_at'),
         Index('idx_ml_audit_action', 'action', 'created_at'),
         Index('idx_ml_audit_request', 'request_id'),
+    )
+
+
+class CameraAccessPolicy(Base):
+    __tablename__ = 'camera_access_policies'
+    pipeline_id = Column(String(255), ForeignKey('pipelines.pipeline_id', ondelete='CASCADE'), primary_key=True)
+    enabled = Column(Boolean, nullable=False, default=False)
+    alerts_enabled = Column(Boolean, nullable=False, default=True)
+    paused_until = Column(DateTime)
+    alert_unknown = Column(Boolean, nullable=False, default=True)
+    alert_unverifiable = Column(Boolean, nullable=False, default=False)
+    verification_seconds = Column(Integer, nullable=False, default=2)
+    effective_from = Column(DateTime, nullable=False, default=datetime.utcnow)
+    version = Column(Integer, nullable=False, default=1)
+    updated_by = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'))
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    __table_args__ = (CheckConstraint('verification_seconds BETWEEN 0 AND 30',name='ck_ca_wait'),)
+
+
+class CameraAccessGrant(Base):
+    __tablename__ = 'camera_access_grants'
+    pipeline_id = Column(String(255), ForeignKey('camera_access_policies.pipeline_id', ondelete='CASCADE', onupdate='CASCADE'), primary_key=True)
+    identity_id = Column(UUID(as_uuid=True), ForeignKey('identities.id', ondelete='CASCADE'), primary_key=True)
+    created_by = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'))
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class CameraAccessPassage(Base):
+    """One access decision per camera tracking passage, referencing existing evidence."""
+    __tablename__ = 'camera_access_passages'
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    pipeline_id = Column(String(255), ForeignKey('pipelines.pipeline_id', ondelete='SET NULL'), index=True)
+    passage_key = Column(String(96), nullable=False)
+    identity_id = Column(UUID(as_uuid=True), ForeignKey('identities.id', ondelete='SET NULL'), index=True)
+    identity_name = Column(String(255))
+    detection_id = Column(Integer, ForeignKey('detections.id', ondelete='SET NULL'))
+    snapshot_path = Column(String(512))
+    similarity = Column(Float)
+    reason = Column(String(32), nullable=False)
+    status = Column(String(24), nullable=False)
+    policy_version = Column(Integer, nullable=False)
+    first_seen_at = Column(DateTime, nullable=False)
+    last_seen_at = Column(DateTime, nullable=False)
+    due_at = Column(DateTime, nullable=False)
+    alerted_at = Column(DateTime, index=True)
+    notified_version = Column(Integer, nullable=False, default=0)
+    version = Column(Integer, nullable=False, default=1)
+    acknowledged_by = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'))
+    acknowledged_at = Column(DateTime)
+    resolved_by = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'))
+    resolved_at = Column(DateTime)
+    resolution_note = Column(Text)
+    __table_args__ = (
+        UniqueConstraint('pipeline_id','passage_key',name='uq_ca_passage'),
+        CheckConstraint("status IN ('pending','allowed','new','acknowledged','resolved','dismissed','paused')",name='ck_ca_status'),
+        Index('ix_ca_pending','status','due_at'),
     )

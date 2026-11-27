@@ -366,6 +366,10 @@ async def persist_detection(db: AsyncSession, *, detection_data: Dict[str, Any])
                 identity_name=identity.display_name, is_known=(identity.type == IdentityType.KNOWN),
                 similarity=face.similarity, live_alerts=live_rows, watchlist_alerts=wl_rows))
 
+    if detection_data.get('access_observations'):
+        from backend.core.camera_access import record_observations
+        await record_observations(db,pipeline_id,detection_id,timestamp,detection_data['access_observations'])
+
     # CORE: counter (one row per frame)
     await db.execute(
         sa_update(Pipeline).where(Pipeline.pipeline_id == pipeline_id)

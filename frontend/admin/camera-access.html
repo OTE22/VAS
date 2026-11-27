@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en" class="camera-access-page">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Camera Access · VAS</title>
+  <link rel="stylesheet" href="/frontend/css/admin.css?v=nav-4">
+  <link rel="stylesheet" href="/frontend/vendor/fontawesome/css/all.min.css">
+  <link rel="stylesheet" href="/frontend/css/camera-access.css?v=20261118-history-camera">
+</head>
+<body>
+<div id="navbar-placeholder"></div>
+<main class="ca-page">
+  <header class="ca-header">
+    <div><h1>Camera access</h1><p>Choose who is allowed at each camera and review access alerts.</p></div>
+    <button id="ca-refresh" type="button"><i class="fas fa-sync-alt" aria-hidden="true"></i> Refresh</button>
+  </header>
+  <div class="ca-stats" aria-label="Camera access shortcuts">
+    <button data-shortcut="all"><span class="ca-icon"><i class="fas fa-video" aria-hidden="true"></i></span><span>All cameras<strong id="ca-count">—</strong></span></button>
+    <button data-shortcut="active"><span class="ca-icon"><i class="fas fa-shield-alt" aria-hidden="true"></i></span><span>Monitoring active<strong id="ca-active">—</strong></span></button>
+    <button data-shortcut="alerts"><span class="ca-icon"><i class="fas fa-bell" aria-hidden="true"></i></span><span>New alerts<strong id="ca-alert-count">—</strong></span></button>
+  </div>
+  <p id="ca-message" class="ca-message" role="status"></p>
+  <aside id="ca-person" hidden><span id="ca-person-label"></span><button id="ca-clear-person">Clear person filter</button></aside>
+  <section class="ca-directory" aria-label="Access management">
+    <nav class="ca-tabs" aria-label="Camera access views">
+      <button id="ca-cameras-tab" aria-pressed="true" aria-controls="ca-cameras-section">Camera permissions</button>
+      <button id="ca-alerts-tab" aria-pressed="false" aria-controls="ca-alerts-section">Alert history</button>
+    </nav>
+    <section id="ca-cameras-section">
+      <div class="ca-tools">
+        <label class="ca-search">Find a camera<input type="search" id="ca-search" placeholder="Search by camera name"></label>
+        <label>Monitoring status<select id="ca-filter"><option value="all">All statuses</option><option value="active">Active</option><option value="paused">Paused</option><option value="monitoring_only">Off</option></select></label>
+        <small id="ca-matches" role="status"></small>
+      </div>
+      <div id="ca-camera-list"><p class="ca-empty">Loading cameras…</p></div>
+    </section>
+    <section id="ca-alerts-section" hidden>
+      <div class="ca-tools ca-history-tools">
+        <label>Camera<select id="ca-history-camera"><option value="">All cameras</option></select></label>
+        <label>Review status<select id="ca-status"><option value="all">All statuses</option><option value="new">New</option><option value="acknowledged">Acknowledged</option><option value="resolved">Resolved</option><option value="dismissed">False recognition</option></select></label>
+      </div>
+      <p id="ca-history-summary" role="status"></p>
+      <div id="ca-alert-list"></div>
+      <footer class="ca-pagination"><button id="ca-prev">Previous</button><small id="ca-page-label"></small><button id="ca-next">Next</button></footer>
+    </section>
+  </section>
+  <dialog id="ca-editor" aria-labelledby="ca-editor-title">
+    <form id="ca-form">
+      <header><div><small>Camera permissions</small><h2 id="ca-editor-title"></h2></div><button type="button" id="ca-close" aria-label="Close editor">Close</button></header>
+      <div class="ca-editor-body">
+        <section class="ca-group">
+          <label class="ca-toggle"><span><strong>Enable access monitoring</strong><small>Check each sighting against this camera’s allowed people.</small></span><input id="ca-enabled" type="checkbox" role="switch"></label>
+        </section>
+        <section class="ca-group">
+          <h3>Allowed people <span id="ca-selected-count"></span></h3>
+          <div id="ca-selected"></div>
+          <label>Find Known People<input type="search" id="ca-person-search" placeholder="Search by name"></label>
+          <div id="ca-people-results"></div>
+          <div id="ca-people-pagination" class="ca-pagination"><button id="ca-people-prev" type="button">Previous</button><button id="ca-people-next" type="button">More people</button></div>
+          <label class="ca-check ca-warning" id="ca-empty-warning" hidden><input id="ca-confirm-empty" type="checkbox"> I understand that an enabled empty whitelist allows nobody.</label>
+        </section>
+        <section class="ca-group">
+          <h3>Alert settings</h3>
+          <label>Send access alerts<select id="ca-alert-mode"><option value="active">On</option><option value="paused">Pause indefinitely</option><option value="timed">Pause until a specific time</option></select></label>
+          <label id="ca-pause-field" hidden>Resume at (local time)<input id="ca-pause-time" type="datetime-local"></label>
+          <details id="ca-advanced"><summary>Recognition and verification options</summary><div>
+            <label class="ca-check"><input id="ca-unknown" type="checkbox" checked> Alert for unknown people</label>
+            <label class="ca-check"><input id="ca-unverifiable" type="checkbox"> Alert when there is no usable face</label>
+            <label>Wait for clearer evidence (seconds)<input id="ca-wait" type="number" min="0" max="30" required value="2"></label>
+            <small>The delay applies to unknown or unverifiable sightings. A recognized person outside this list triggers an alert immediately.</small>
+          </div></details>
+        </section>
+      </div>
+      <footer><p id="ca-editor-message" class="ca-message" role="status"></p><div><button id="ca-reload" type="button">Reload saved rules</button><button id="ca-save" class="ca-primary" type="submit">Save permissions</button></div></footer>
+    </form>
+  </dialog>
+</main>
+<script src="/frontend/js/actions.js?v=actions-1"></script>
+<script src="/frontend/js/navbar-loader.js?v=access-live-20261118"></script>
+<script src="/frontend/js/camera-access.js?v=20261118-history-camera" defer></script>
+</body></html>

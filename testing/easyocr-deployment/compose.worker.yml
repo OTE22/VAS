@@ -1,3 +1,0 @@
-services:
-  plate_ocr:
-    image: vas-easyocr:20261030

@@ -1,8 +1,8 @@
-# Private GPU workers for the vehicle pilot; managed separately from VAS/VMS.
+# Private GPU workers for plate and vehicle processing.
 name: vas_plate_ocr
 services:
   plate_ocr:
-    image: vas-plate-ocr:20261027
+    image: vas-paddle-single:20261109
     build:
       context: ./plate-ocr
     networks: [vehicle_processing]
@@ -43,7 +43,7 @@ services:
       options: {max-size: "10m", max-file: "3"}
 
   vehicle-vision:
-    image: vas-vehicle-vision:20261027
+    image: vas-vehicle-vision:single-ocr-20261109
     build:
       context: ./vehicle-vision
     networks: [vehicle_processing]

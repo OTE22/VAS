@@ -582,6 +582,7 @@ async def webhook_handler(pipeline_id: str, payload: dict, background_tasks: Bac
                 "location_name": location_name,  # display-only, carried to broadcasts
                 "image_b64": img_b64,
                 "predictions": image_predictions,
+                "source_event_id": str(job_key) + ":" + str(idx),
                 "timestamp": time.time(),
                 "observed_at": observed_at.isoformat(),
                 "timestamp_source": timestamp_source,
@@ -659,6 +660,32 @@ async def dispatch_webhook(pipeline_id, payload, background_tasks):
             if only_vehicles(payload):
                 return JSONResponse(status_code=202, content={**outcome, 'pipeline_id': resolved})
     return await webhook_handler(pipeline_id, payload, background_tasks)
+
+
+async def require_configuration_sync_key(request: Request):
+    # Configuration writes always require a valid integration credential, even
+    # when legacy event ingest is configured to log-only or development mode.
+    from backend.security import webhook_auth, webhook_credentials
+    await webhook_credentials.ensure_fresh()
+    if webhook_credentials.match(webhook_auth.present_key(request, settings), settings) is None:
+        raise HTTPException(401, 'Valid integration credential required')
+
+
+@router.post('/webhook/configuration-sync', dependencies=[Depends(require_configuration_sync_key)])
+@router.post('/api/webhook/configuration-sync', dependencies=[Depends(require_configuration_sync_key)])
+async def sync_receiver_configuration(request: Request):
+    from backend.vehicles.vms_sync import Snapshot, apply_snapshot
+    from pydantic import ValidationError
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > 256 * 1024:
+            raise HTTPException(413, 'Configuration snapshot too large')
+    try:
+        snapshot = Snapshot.model_validate_json(data)
+    except (ValidationError, ValueError):
+        raise HTTPException(422, 'Invalid VMS configuration snapshot')
+    return await apply_snapshot(snapshot)
 
 
 # Register webhook endpoint at both /webhook/{pipeline_id} and /api/webhook/{pipeline_id}

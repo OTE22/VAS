@@ -7,8 +7,7 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-MODELS = ('PP-OCRv5_mobile_det', 'arabic_PP-OCRv5_mobile_rec',
-          'en_PP-OCRv5_mobile_rec', 'latin_PP-OCRv5_mobile_rec')
+MODELS = ('PP-OCRv5_mobile_det', 'arabic_PP-OCRv5_mobile_rec')
 ROOT = Path('/opt/plate-ocr/models')
 
 if __name__ == '__main__':

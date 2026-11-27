@@ -119,7 +119,10 @@ def related_filters(ids):
     filters["watchlist_alerts"] = m.WatchlistAlert.watchlist_entry_id.in_(select(m.WatchlistEntry.id).where(filters["watchlist_entries"]))
     alert_ids = select(m.LiveSearchAlert.id).where(filters["live_search_alerts"])
     filters["live_alert_triggers"] = m.LiveAlertTrigger.alert_id.in_(alert_ids)
-    filters["live_alert_audit_log"] = m.LiveAlertAuditLog.alert_id.in_(alert_ids)
+    access_ids = select(m.CameraAccessPassage.id).where(filters['camera_access_passages'])
+    filters["live_alert_audit_log"] = or_(m.LiveAlertAuditLog.alert_id.in_(alert_ids),
+        m.LiveAlertAuditLog.alert_id.in_(access_ids),
+        m.LiveAlertAuditLog.action.like('camera_access_%') & _contains_ids(m.LiveAlertAuditLog.details, ids))
     return filters
 
 
@@ -127,7 +130,7 @@ FILE_COLUMNS = {
     "identity_images": ("storage_path",), "faces": ("face_image_path",),
     "identity_appearances": ("best_snapshot_path",),
     "watchlist_alerts": ("snapshot_path",), "live_alert_triggers": ("snapshot_path", "clip_path"),
-    "pending_enrollments": ("storage_path",),
+    "pending_enrollments": ("storage_path",), "camera_access_passages": ("snapshot_path",),
 }
 
 

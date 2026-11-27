@@ -1078,11 +1078,15 @@ async def lifespan(app: FastAPI):
     if settings.VEHICLE_PROCESSING_ENABLED:
         from backend.vehicles.processing import run as run_vehicle_processing
         vehicle_task = asyncio.create_task(run_vehicle_processing(), name='vehicle-processing')
+    from backend.core.camera_access import run as run_camera_access
+    access_task = asyncio.create_task(run_camera_access(), name='camera-access-alerts')
     try:
         # Service is now running
         yield
 
     finally:
+        access_task.cancel()
+        await asyncio.gather(access_task, return_exceptions=True)
         if vehicle_task:
             vehicle_task.cancel()
             await asyncio.gather(vehicle_task, return_exceptions=True)

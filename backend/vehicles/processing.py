@@ -3,14 +3,16 @@ import asyncio
 import base64
 from datetime import datetime, timedelta
 import logging
-import os
+import time
 from sqlalchemy import and_, or_, select, update
 from config import settings
 from db_connection import db_manager
 from db_models import VehicleSighting
 from backend.core.service_supervisor import supervised_loop
-from .common import image_path, image_from_bytes, save_image, jpeg_bytes, vision_request, plate_key, paddle_plate_request
+from .common import image_path, image_from_bytes, save_image, jpeg_bytes, vision_request, plate_key
 
+from .alerts import reconcile_alerts, notify_alerts
+from .ocr_state import preserve_original, apply_original_plate, notify_sighting
 from .plate_parser import parse_plate_lines, apply_pending_ocr
 
 log = logging.getLogger(__name__)
@@ -30,6 +32,7 @@ async def process_one():
             .order_by(VehicleSighting.received_at).with_for_update(skip_locked=True).limit(1))
         if not sighting:
             return
+        sighting.version += 1
         sighting.processing_state = 'processing'
         sighting.attempts += 1
         sighting.lease_until = now + timedelta(seconds=120)
@@ -40,10 +43,9 @@ async def process_one():
             image = image_from_bytes(image_path(job['path']).read_bytes())
             return jpeg_bytes(image)
         payload = await asyncio.to_thread(load)
-        if job['direct_plate'] and job['pipeline_id'] == os.environ.get('PADDLE_LPR_PIPELINE_ID'):
-            result = await paddle_plate_request(payload)
-        else:
-            result = await vision_request('plate' if job['direct_plate'] else 'analyze', payload, job['profile'])
+        result = await vision_request('plate' if job['direct_plate'] else 'analyze', payload, job['profile'])
+        ocr_finished = time.monotonic()
+        completed_at = datetime.utcnow().isoformat()+'Z'
         stored_plates = []
         for candidate in result.get('plates', [])[:3]:
             data = base64.b64decode(candidate.pop('crop_b64'), validate=True)
@@ -58,23 +60,29 @@ async def process_one():
             sighting.embedding_version = result['embedding_version']
             for candidate in stored_plates:
                 ocr = candidate.get('ocr', {})
-                if ocr.get('mode') == 'dual_raw':
+                if ocr.get('mode') == 'single_raw':
                     candidate['parsing'] = {'version': 3, 'plate': None, 'candidates': [], 'suggestions': [],
-                        'line_indices': [], 'requires_confirmation': True, 'status': 'dual_raw_review',
+                        'line_indices': [], 'requires_confirmation': True, 'status': 'raw_ocr_review',
                         'raw_text': '\n'.join(l['text'] for l in ocr.get('lines', []))}
                 else:
                     candidate['parsing'] = parse_plate_lines(ocr.get('lines', []), sighting.country)
-            sighting.ocr_result = {**(sighting.ocr_result or {}), 'plates': stored_plates, 'inference_ms': result.get('inference_ms')}
+            previous = preserve_original(sighting.ocr_result)
+            sighting.ocr_result = preserve_original({**previous, 'plates': stored_plates, 'inference_ms': result.get('inference_ms'), 'ocr_completed_at': completed_at})
             if stored_plates:
                 sighting.plate_path = stored_plates[0]['image_path']
                 lines = stored_plates[0].get('ocr', {}).get('lines', [])
-                apply_pending_ocr(sighting, lines, stored_plates[0]['parsing'], plate_key)
+                apply_original_plate(sighting, plate_key)
             elif sighting.review_state == 'pending':
                 sighting.review_state = 'unreadable'
             sighting.processing_state = 'done'
             sighting.error_code = None
             sighting.lease_until = None
             sighting.version += 1
+            alert_ids = await reconcile_alerts(db, sighting)
+            notification = (sighting.id, sighting.version, sighting.pipeline_id, completed_at)
+        await notify_alerts(alert_ids)
+        await notify_sighting(*notification)
+        log.info('vehicle_ocr_ready_to_notify_ms=%.1f sighting=%s', (time.monotonic()-ocr_finished)*1000, job['id'])
     except asyncio.CancelledError:
         # The durable lease expires; another process can safely retry.
         raise
@@ -84,9 +92,15 @@ async def process_one():
             sighting = await db.scalar(select(VehicleSighting).where(VehicleSighting.id == job['id']).with_for_update())
             if sighting and sighting.lease_until == job['lease']:
                 sighting.processing_state = 'failed' if job['attempts'] >= 5 else 'pending'
+                sighting.version += 1
                 sighting.error_code = type(exc).__name__[:80]
                 sighting.next_attempt_at = datetime.utcnow() + timedelta(seconds=min(60, 2**job['attempts']))
                 sighting.lease_until = None
+                failure_update = (sighting.id, sighting.version, sighting.pipeline_id)
+            else:
+                failure_update = None
+        if failure_update:
+            await notify_sighting(*failure_update)
 
 
 async def run():

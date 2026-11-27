@@ -20,6 +20,7 @@ const BASIC_SETTING_LABELS = new Map([
     ['PRESERVE_PERSON_HISTORY', 'Preserve person history until explicit deletion'],
     ['DATA_RETENTION_DAYS', 'Detection expiry when history preservation is off'],
     ['CLEANUP_INTERVAL_HOURS', 'Run data cleanup every'],
+    ['PLATE_IMAGE_RETENTION_DAYS', 'Captured plate image retention'],
     ['SNAPSHOT_RETENTION_DAYS', 'Snapshot retention'],
     ['SEARCH_HISTORY_RETENTION_DAYS', 'Search history retention'],
     ['TASK_HISTORY_RETENTION_DAYS', 'Task history retention'],

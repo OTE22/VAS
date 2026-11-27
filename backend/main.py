@@ -608,6 +608,8 @@ else:
 app.include_router(webhook_router)
 from backend.routes.vehicles import router as vehicles_router
 app.include_router(vehicles_router)
+from backend.routes.camera_access import router as camera_access_router
+app.include_router(camera_access_router)
 app.include_router(detections_router)
 app.include_router(stats_router)
 app.include_router(upload_router)

@@ -101,6 +101,7 @@
         if (path === '/home' || path === '/') return 'home';
         if (path === '/dashboard') return 'dashboard';
         if (path.startsWith('/admin/users')) return 'users';
+        if (path.startsWith('/admin/camera-access')) return 'camera-access';
         if (path.startsWith('/admin/vehicles')) return 'vehicles';
         if (path.startsWith('/admin/pipelines')) return 'pipelines';
         if (path.startsWith('/admin/unknown')) return 'unknown';
@@ -727,3 +728,9 @@
 
 })();
 
+
+// Shared wanted-vehicle notification surface; server enforces administrator access.
+if (!location.pathname.startsWith('/signin') && location.pathname!='/change-password') {
+ const accessScript=document.createElement('script');accessScript.src='/frontend/js/camera-access-alerts.js?v=access-live-20261118';accessScript.defer=true;document.head.appendChild(accessScript);
+ const vehicleAlertsScript=document.createElement('script');vehicleAlertsScript.src='/frontend/js/vehicle-alerts.js?v=camera-access-20261117';vehicleAlertsScript.defer=true;document.head.appendChild(vehicleAlertsScript);
+}

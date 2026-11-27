@@ -52,7 +52,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(image.size, (300, 80))
         image.close()
 
-    def test_api_rejects_wrong_camera_profile_and_large_body(self):
+    def test_api_uses_one_reader_for_all_cameras_and_rejects_large_body(self):
         old = app.router.lifespan_context
         app.router.lifespan_context = fake_lifespan
         try:
@@ -70,13 +70,15 @@ class WorkerTests(unittest.TestCase):
 
     def check_authenticated_api(self, client):
         self.assertEqual(client.get('/health/ready').status_code, 200)
-        self.assertEqual(client.post('/recognize?camera=OTHER', content=png()).status_code, 403)
-        self.assertEqual(client.post('/recognize?profile=auto', content=png()).status_code, 422)
+        self.assertEqual(client.post('/recognize?camera=OTHER', content=png()).status_code, 200)
+        self.assertEqual(client.post('/recognize?profile=auto', content=png()).json()['profile'], 'multilingual')
         self.assertEqual(client.post('/recognize', content=b'invalid').status_code, 422)
         self.assertEqual(client.post('/recognize', content=b'x'*(2*1024*1024+1)).status_code, 413)
         result = client.post('/recognize?profile=en', content=png())
         self.assertEqual(result.status_code, 200)
-        self.assertEqual(result.json()['profile'], 'en')
+        self.assertEqual(result.json()['profile'], 'multilingual')
+        self.assertEqual(client.get('/health/ready').json()['reader_count'], 1)
+        self.assertNotIn('models', client.get('/health/ready').json())
 
     def test_queue_is_bounded_expired_jobs_do_not_run(self):
         async def check():

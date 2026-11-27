@@ -821,6 +821,9 @@ async def rename_pipeline(
         raise HTTPException(status_code=409, detail=f"A pipeline named '{new_name}' already exists")
 
     try:
+        from backend.core.camera_access import lock_camera, audit as access_audit
+        for camera_key in sorted([pipeline_id, new_name]):
+            await lock_camera(db, camera_key)
         # 1. Create the new pipelines row carrying over the old row's data
         await db.execute(sa_text("""
             INSERT INTO pipelines (pipeline_id, created_at, updated_at, total_detections, is_active,
@@ -833,7 +836,8 @@ async def rename_pipeline(
 
         # 2. Repoint every referencing table (FK-bound first, then free-string columns)
         for table in ("detections", "user_pipeline_access", "identity_embeddings",
-                      "identity_appearances", "watchlist_alerts", "live_alert_triggers"):
+                      "identity_appearances", "watchlist_alerts", "live_alert_triggers",
+                      "camera_access_policies", "camera_access_passages"):
             await db.execute(sa_text(
                 f"UPDATE {table} SET pipeline_id = :new_name WHERE pipeline_id = :old_name"
             ), {"new_name": new_name, "old_name": pipeline_id})
@@ -847,6 +851,8 @@ async def rename_pipeline(
                 FROM jsonb_array_elements(a.pipeline_ids) WITH ORDINALITY AS member(value,ord)
             ) WHERE a.pipeline_ids @> jsonb_build_array(CAST(:old_name AS text))
         """), {"new_name": new_name, "old_name": pipeline_id})
+
+        access_audit(db, 'camera_renamed', {'before':pipeline_id, 'after':new_name}, current_user)
 
         # 3. Remove the old pipelines row
         await db.execute(sa_text("DELETE FROM pipelines WHERE pipeline_id = :old_name"),

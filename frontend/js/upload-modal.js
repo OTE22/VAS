@@ -12,6 +12,7 @@
 let uploadTimers = [];
 let uploadTarget = null;
 let uploadGeneration = 0;
+let uploadCallbacks = null;
 
 function scheduleUploadTimer(callback, delayMs) {
     const id = setTimeout(callback, delayMs);
@@ -87,11 +88,11 @@ function describeUploadFailure(status, data) {
     return 'The upload could not be completed. Please try again.';
 }
 
-function openUploadModal(target = null) {
+function openUploadModal(target = null, callbacks = null) {
     const generation = ++uploadGeneration;
     clearUploadTimers();
     // Backend handles authentication - just check if user is admin
-    fetch('/api/auth/me', {
+    return fetch('/api/auth/me', {
         credentials: 'include' // Include HttpOnly cookies
     })
     .then(response => {
@@ -106,12 +107,14 @@ function openUploadModal(target = null) {
         }
         const modal = document.getElementById('uploadModal');
         if (modal) {
+            if (callbacks?.onOpen && callbacks.onOpen() === false) return false;
             // Reset on OPEN, not only on close. form.reset() cannot restore the
             // submit button's `disabled` attribute or clear elements set
             // imperatively, so a reopened dialog used to show the previous
             // person's filename caption, keep their photo in the preview <img>,
             // and offer an enabled "Upload Person" button with no file chosen.
             resetUploadForm();
+            uploadCallbacks = callbacks;
             uploadTarget = target && target.identityId ? target : null;
             const nameInput = document.getElementById('globalPersonName');
             if (nameInput) {
@@ -142,12 +145,15 @@ function openUploadModal(target = null) {
                 onClose: () => closeUploadModal()
             });
             modal.classList.add('active');
+            return true;
         }
+        return false;
     })
     .catch(error => {
         if (generation !== uploadGeneration) return;
         console.error('Error checking admin status:', error);
         alert('Error verifying permissions. Please try again.');
+        return false;
     });
 }
 
@@ -301,6 +307,11 @@ function closeUploadModal() {
         if (uploadArea) uploadArea.classList.remove('active');
         const successMsg = document.getElementById('uploadSuccessMessage');
         if (successMsg) successMsg.style.display = 'none';
+    }
+    const callbacks = uploadCallbacks;
+    uploadCallbacks = null;
+    if (callbacks?.onClose) {
+        try { callbacks.onClose(); } catch (error) { console.error('Enrollment return failed', error); }
     }
 }
 
@@ -489,6 +500,11 @@ function handleGlobalUpload(event) {
         if (generation !== uploadGeneration) {
             if (data.decision_required) cancelPendingUpload(data.upload_token);
             return;
+        }
+        // A calling form may select this saved identity. Stale/closed dialogs
+        // still notify the directory above, but must never update another draft.
+        if (response.ok && data.success && uploadCallbacks?.onSaved) {
+            try { uploadCallbacks.onSaved(data); } catch (error) { console.error('Enrollment callback failed', error); }
         }
 
         if (response.status === 401) {
@@ -949,6 +965,11 @@ function submitDecision(payload) {
         if (generation !== uploadGeneration) {
             if (data.decision_required) cancelPendingUpload(data.upload_token);
             return;
+        }
+        // A calling form may select this saved identity. Stale/closed dialogs
+        // still notify the directory above, but must never update another draft.
+        if (response.ok && data.success && uploadCallbacks?.onSaved) {
+            try { uploadCallbacks.onSaved(data); } catch (error) { console.error('Enrollment callback failed', error); }
         }
 
         // A strong match needs the "different person" answer twice. The second

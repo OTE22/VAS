@@ -821,6 +821,7 @@ class Settings(BaseSettings):
                     "Disable only to resume age-based detection deletion and embedding cleanup.",
     )
     DATA_RETENTION_DAYS: int = Field(default=30, description="Expiry for detections when PRESERVE_PERSON_HISTORY is off; also the independent expiry for generated reports.")
+    PLATE_IMAGE_RETENTION_DAYS: int = Field(default=15, ge=1, le=3650, description="Days to keep captured plate, vehicle and scene images. Plate text, CSV history, reviews, alerts and known-vehicle reference photos are preserved. Applies on the next scheduled cleanup.")
     CLEANUP_INTERVAL_HOURS: int = Field(default=24)
 
     # =====================================================

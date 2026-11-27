@@ -612,6 +612,15 @@ class DataRetentionManager:
             extra["failures"].append(f"search_history per-user cap failed: {e}")
             extra.setdefault("search_history_over_cap", 0)
 
+        from backend.vehicles.retention import cleanup_capture_images
+        try:
+            image_result = await cleanup_capture_images(dry_run=dry_run)
+            extra["vehicle_images"] = image_result
+            extra["failures"].extend(image_result.get("failures", []))
+        except Exception as exc:
+            logger.exception("Vehicle image retention failed")
+            extra["failures"].append(f"Vehicle image retention failed: {type(exc).__name__}")
+
         artifacts = await self._cleanup_agent_artifacts(db, dry_run)
         extra["failures"].extend(artifacts.pop("failures", []))
         extra.update(artifacts)

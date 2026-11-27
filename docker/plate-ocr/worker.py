@@ -1,4 +1,4 @@
-"""Isolated OCR pilot. Loopback only; no production queue, DB or camera access."""
+"""Authenticated GPU plate OCR with one Arabic/Latin recognition model."""
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -14,14 +14,9 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from PIL import Image
 
-MODELS = {
-    'ar': 'arabic_PP-OCRv5_mobile_rec',
-    'en': 'en_PP-OCRv5_mobile_rec',
-    'latin': 'latin_PP-OCRv5_mobile_rec',
-}
+MODEL = 'arabic_PP-OCRv5_mobile_rec'
 DETECTOR = 'PP-OCRv5_mobile_det'
 MODEL_ROOT = '/opt/plate-ocr/models'
-PILOT_CAMERA = 'IT-DIRECT-CAM-1'
 MAX_BYTES = 2 * 1024 * 1024
 MAX_PIXELS = 1280 * 720
 MAX_SIDE = 1280
@@ -53,58 +48,53 @@ def decode_crop(payload):
 
 class OCRRuntime:
     def __init__(self):
-        import cv2
-        import paddle
+        import cv2, paddle, numpy as np
         from paddleocr import TextDetection, TextRecognition
-        import numpy as np
         cv2.setNumThreads(1)
         if not paddle.is_compiled_with_cuda() or paddle.device.cuda.device_count() != 1:
-            raise RuntimeError('Exactly one visible CUDA GPU is required; CPU fallback is disabled.')
+            raise RuntimeError('Exactly one visible CUDA GPU required')
         paddle.set_device('gpu:0')
-        probe = paddle.to_tensor([2.0, 3.0])
-        assert float((probe * probe).sum().numpy()) == 13.0
         self.paddle = paddle
         common = dict(device='gpu:0', cpu_threads=2, enable_hpi=False, use_tensorrt=False)
-        self.detector = TextDetection(model_name=DETECTOR, model_dir=f'{MODEL_ROOT}/{DETECTOR}',
-                                      limit_side_len=640, limit_type='max', **common)
-        self.readers = {key: TextRecognition(model_name=name, model_dir=f'{MODEL_ROOT}/{name}', **common)
-                        for key, name in MODELS.items()}
-        # Execute every model on the selected GPU before announcing readiness.
-        blank = np.full((64, 320, 3), 255, dtype=np.uint8)
-        list(self.detector.predict(blank, batch_size=1))
-        for model in self.readers.values():
-            list(model.predict(blank, batch_size=1))
+        self.detector = TextDetection(model_name=DETECTOR, model_dir=f'{MODEL_ROOT}/{DETECTOR}', limit_side_len=640, limit_type='max', **common)
+        self.reader = TextRecognition(model_name=MODEL, model_dir=f'{MODEL_ROOT}/{MODEL}', **common)
+        blank = np.full((64,320,3),255,np.uint8)
+        list(self.detector.predict(blank,batch_size=1))
+        list(self.reader.predict(blank,batch_size=1))
         paddle.device.synchronize()
         self.gpu_name = paddle.device.cuda.get_device_name(0)
 
     def infer(self, image, profile):
-        import cv2
-        import numpy as np
-        started = time.monotonic()
-        frame = np.asarray(image)[:, :, ::-1].copy()  # Paddle's ndarray API uses BGR.
-        detection = list(self.detector.predict(frame, batch_size=1))[0]
-        boxes = detection['dt_polys']
-        if len(boxes) > 12:
-            raise ValueError('Too many text regions; supply a tightly cropped plate image.')
+        import cv2, numpy as np
+        start = time.monotonic()
+        frame = np.asarray(image)[:,:,::-1].copy()
+        boxes = list(self.detector.predict(frame,batch_size=1))[0]['dt_polys']
+        if len(boxes)>12: raise ValueError('Too many text regions')
+        regions=[]
+        for points in sorted(boxes,key=lambda p:(float(p[:,1].mean()),float(p[:,0].mean()))):
+            points=np.asarray(points,dtype=np.float32)
+            if points.shape!=(4,2): continue
+            w=int(max(np.linalg.norm(points[0]-points[1]),np.linalg.norm(points[2]-points[3])))
+            h=int(max(np.linalg.norm(points[0]-points[3]),np.linalg.norm(points[1]-points[2])))
+            if min(w,h)<2: continue
+            w,h=min(w,MAX_SIDE),min(h,MAX_SIDE)
+            target=np.array([[0,0],[w-1,0],[w-1,h-1],[0,h-1]],np.float32)
+            regions.append((cv2.warpPerspective(frame,cv2.getPerspectiveTransform(points,target),(w,h)),points.tolist()))
+        method='detected_text' if regions else 'whole_crop_fallback'
+        if not regions: regions=[(frame,[[0,0],[image.width-1,0],[image.width-1,image.height-1],[0,image.height-1]])]
         lines = []
-        for points in sorted(boxes, key=lambda p: (float(p[:, 1].mean()), float(p[:, 0].mean()))):
-            points = np.asarray(points, dtype=np.float32)
-            if points.shape != (4, 2):
-                continue
-            width = int(max(np.linalg.norm(points[0]-points[1]), np.linalg.norm(points[2]-points[3])))
-            height = int(max(np.linalg.norm(points[0]-points[3]), np.linalg.norm(points[1]-points[2])))
-            if min(width, height) < 2:
-                continue
-            width, height = min(width, MAX_SIDE), min(height, MAX_SIDE)
-            target = np.array([[0, 0], [width-1, 0], [width-1, height-1], [0, height-1]], np.float32)
-            crop = cv2.warpPerspective(frame, cv2.getPerspectiveTransform(points, target), (width, height))
-            result = list(self.readers[profile].predict(crop, batch_size=1))[0]
+        for crop, polygon in regions:
+            result = list(self.reader.predict(crop, batch_size=1))[0]
             lines.append({'text': str(result['rec_text']), 'score': float(result['rec_score']),
-                          'polygon': points.tolist()})
+                          'polygon': polygon})
+        raw_text = '\n'.join(line['text'] for line in lines)
         self.paddle.device.synchronize()
-        return {'profile': profile, 'model': MODELS[profile], 'device': 'gpu:0',
-                'lines': lines, 'review_required': True,
-                'inference_ms': round((time.monotonic()-started)*1000, 2)}
+        return {'engine': 'paddleocr', 'model': MODEL, 'mode': 'single_raw',
+                'profile': 'multilingual', 'reader_count': 1, 'lines': lines,
+                'raw_text': raw_text, 'reading_status': 'text' if raw_text.strip() else 'no_text',
+                'review_required': True, 'method': method, 'device': 'gpu:0',
+                'inference_ms': round((time.monotonic()-start)*1000, 2)}
+
 
 
 @dataclass
@@ -180,16 +170,18 @@ async def lifespan(app):
         controller.pool.shutdown(wait=True)
 
 
-app = FastAPI(title='VAS isolated plate OCR pilot', lifespan=lifespan,
+app = FastAPI(title='VAS PaddleOCR GPU plate reader', lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.middleware('http')
 async def authenticate_worker(request, call_next):
-    token_file = os.environ.get('VEHICLE_WORKER_TOKEN_FILE')
-    if token_file and request.url.path != '/health/ready':
+    if request.url.path != '/health/ready':
         from fastapi.responses import JSONResponse
-        token = Path(token_file).read_text().strip()
+        try:
+            token = Path(os.environ['VEHICLE_WORKER_TOKEN_FILE']).read_text().strip()
+        except (KeyError, OSError):
+            return JSONResponse({'detail': 'Worker authentication unavailable'}, status_code=503)
         if len(token) < 32 or not hmac.compare_digest(request.headers.get('Authorization', ''), 'Bearer ' + token):
             return JSONResponse({'detail': 'Worker authentication required'}, status_code=401)
     return await call_next(request)
@@ -200,18 +192,14 @@ async def health():
     c = app.state.controller
     if not c.ready or (c.busy_since and time.monotonic()-c.busy_since > 30):
         raise HTTPException(503, 'OCR is unavailable or stalled.')
-    return {'status': 'ready', 'device': 'gpu:0', 'gpu': c.runtime.gpu_name,
-            'pilot_camera': PILOT_CAMERA, 'live_ingestion': False,
-            'models': MODELS, 'detector': DETECTOR, 'queue_depth': c.queue.qsize(),
+    return {'status': 'ready', 'engine': 'paddleocr', 'device': 'gpu:0',
+            'gpu': c.runtime.gpu_name, 'model': MODEL, 'reader_count': 1,
+            'mode': 'single_raw', 'detector': DETECTOR, 'queue_depth': c.queue.qsize(),
             'queue_limit': QUEUE_SIZE, 'completed': c.completed, 'failed': c.failed}
 
 
 @app.post('/recognize')
-async def recognize(request: Request, profile: str = 'ar', camera: str = PILOT_CAMERA):
-    if camera != PILOT_CAMERA:
-        raise HTTPException(403, 'This pilot is scoped to IT-DIRECT-CAM-1.')
-    if profile not in MODELS:
-        raise HTTPException(422, 'Select ar, en, or latin explicitly.')
+async def recognize(request: Request):
     c = app.state.controller
     if not c.ready:
         raise HTTPException(503, 'OCR unavailable.')
@@ -228,7 +216,7 @@ async def recognize(request: Request, profile: str = 'ar', camera: str = PILOT_C
         raise HTTPException(422, str(exc)) from exc
     future = asyncio.get_running_loop().create_future()
     try:
-        c.queue.put_nowait(Job(image, profile, future, time.monotonic()))
+        c.queue.put_nowait(Job(image, 'multilingual', future, time.monotonic()))
     except asyncio.QueueFull:
         image.close()
         raise HTTPException(429, 'OCR queue is full; retry later.', headers={'Retry-After': '2'})

@@ -1551,6 +1551,8 @@ async function viewIdentityDetails(identityId, appearanceId = null, searchEmbedd
         }
 
         const identity = await response.json();
+        let accessAlertCount = null;
+        try { const a = await fetch('/api/camera-access/alerts?limit=1&identity_id='+encodeURIComponent(identityId), {credentials:'include',signal:identityDetailController.signal}); if(a.ok) accessAlertCount=(await a.json()).total; } catch (_) {}
         if (revision !== identityDetailRevision) return null;
         const review = identity.association_review;
         const selected = review && identity.appearances?.find(app => app.id === review.reference_appearance_id);
@@ -1575,6 +1577,7 @@ async function viewIdentityDetails(identityId, appearanceId = null, searchEmbedd
                 <div class="detail-info">
                     <p class="portrait-description"><strong>${portraitLabel}</strong> · ${review ? 'The journey uses direct comparisons to this sighting. Other stored associations are available below for review.' : 'Best available photo selected for this identity. Camera cards and the timeline show individual sightings.'}</p>
                     <h3>${identity.display_name || 'Unknown Identity'}</h3>
+                    <a class="intelligence-admin-btn small" href="/admin/camera-access?person=${encodeURIComponent(identity.id)}">Access alerts${accessAlertCount===null?'':' ('+accessAlertCount+')'} / camera permissions</a>
                     <div style="margin: 1rem 0; padding: 0.75rem; background: rgba(0, 255, 150, 0.1); border: 1px solid rgba(0, 255, 150, 0.3); border-radius: 6px;">
                         <p style="margin: 0 0 0.5rem 0; font-size: 0.85rem; color: #999;">Identity ID:</p>
                         <div style="display: flex; align-items: center; gap: 0.5rem;">
